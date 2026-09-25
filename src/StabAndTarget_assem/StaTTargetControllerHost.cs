@@ -25,6 +25,9 @@ namespace StaTSpace
             {
                 PlayerTargetingInfoList.Add(new PlayerTargetingInfo());
             }
+
+            PlayerTargetingInfoList[0].PrimaryLockedList = StaTTargetController.PrimaryLockedList;
+            PlayerTargetingInfoList[0].SecondaryLockedList = StaTTargetController.SecondaryLockedList;
         }
 
         public static void PrimaryChanged(int playerID, List<int> primaryList)

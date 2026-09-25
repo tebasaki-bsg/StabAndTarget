@@ -126,6 +126,9 @@ namespace StaTSpace
             {
                 StaTTargetController.IFFDictForEnemy.Add(sessionID, iffEntry);
             }
+
+            //IFFにsessionIDを渡す
+            iffBehaviour.sessionID = sessionID;
         }
 
         /// <summary>

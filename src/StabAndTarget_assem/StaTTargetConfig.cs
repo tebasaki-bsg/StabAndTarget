@@ -13,7 +13,7 @@ namespace StaTSpace
     public static class StaTTargetConfig
     {
         //ロックオン可能距離, ロックオン可能範囲
-        internal static float maxRange = 1000f * 1000f;
+        internal static float maxRange = 1000f;
         internal static float maxRangeSqr = 1000f * 1000f;
         internal static float lockAreaWidth = 0.22f;    //「中心から画面サイズの何%まで」なので、幅自体は2倍になることに注意
         internal static float lockAreaHeight = 0.32f;   //「中心から画面サイズの何%まで」なので、高さ自体は2倍になることに注意
@@ -25,8 +25,8 @@ namespace StaTSpace
         internal static float maxLockTimeRangeSqr = 800f * 800f;
 
         //ロックオンの所要時間を計算するための定数, （ロックオン所要時間) = LockTimeProportional * (距離)^2 + LockTimeConstant
-        internal static float LockTimeProportional = (maxLockTime - minLockTime) / (minLockTimeRangeSqr + maxLockTimeRangeSqr);
-        internal static float LockTimeConstant = minLockTime - minLockTimeRangeSqr * (maxLockTime - minLockTime) / (minLockTimeRangeSqr + maxLockTimeRangeSqr);
+        internal static float LockTimeProportional = (maxLockTime - minLockTime) / (maxLockTimeRangeSqr - minLockTimeRangeSqr);
+        internal static float LockTimeConstant = (maxLockTimeRangeSqr * minLockTime - minLockTimeRangeSqr * maxLockTime) / (maxLockTimeRangeSqr - minLockTimeRangeSqr);
 
         //各定数のゲッター
         public static float MaxRange
@@ -92,14 +92,15 @@ namespace StaTSpace
         /// </summary>
         public static void ChangeMaxRange(float value)
         {
-            if(Mathf.Sqrt(maxLockTimeRangeSqr) > value * value)
+            if(maxLockTimeRangeSqr > value * value)
             {
-                Mod.Error("MaxRange must be smaller than MaxLockTimeRange. You must change MaxLockTimeRange before.");
+                Mod.Error("MaxRange must be larger than MaxLockTimeRange. You must change MaxLockTimeRange before.");
             }
 
             else
             {
                 maxRange = value;
+                maxRangeSqr = value * value;
             }
         }
 
@@ -115,13 +116,18 @@ namespace StaTSpace
 
         public static void ChangeLockSpeed(float minTime, float minRange, float maxTime, float maxRange)
         {
+            if(minRange < 0f || maxRange <= minRange || maxTime < minTime)
+            {
+                Mod.Error("Failed to change lock speed. The parameter is Invalid.");
+            }
+
             minLockTime = minTime;
             minLockTimeRangeSqr = minRange * minRange;
             maxLockTime = maxTime;
             maxLockTimeRangeSqr = maxRange * maxRange;
 
-            LockTimeProportional = (maxTime - minTime) / (minRange * minRange + maxRange * maxRange);
-            LockTimeConstant = minTime - minRange * minRange * (maxTime - minTime) / (maxRange * maxRange - maxRange * maxRange);
+            LockTimeProportional = (maxTime - minTime) / (maxRange * maxRange - minRange * minRange);
+            LockTimeConstant = (maxRange * maxRange * minTime - minRange * minRange * maxTime) / (maxRange * maxRange - minRange * minRange);
 
         }
     }

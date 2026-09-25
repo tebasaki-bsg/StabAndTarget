@@ -54,7 +54,7 @@ namespace StaTSpace
         public MText MyNameText;
         internal string myName;
 
-        internal int sessionID = 10000;
+        internal int sessionID = 100000;    //番兵値、TargetControllerの値とはずらす
         internal MPTeam team;
         internal bool alive = true;
         internal bool useHealth = false;
