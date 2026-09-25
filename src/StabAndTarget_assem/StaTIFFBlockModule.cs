@@ -56,7 +56,7 @@ namespace StaTSpace
 
         internal int sessionID = 10000;
         internal MPTeam team;
-        internal bool alive;
+        internal bool alive = true;
         internal bool useHealth = false;
         internal float health = 0f;
         internal StaTLockState lockState = StaTLockState.None;

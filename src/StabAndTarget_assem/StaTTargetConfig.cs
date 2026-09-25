@@ -14,8 +14,9 @@ namespace StaTSpace
     {
         //ロックオン可能距離, ロックオン可能範囲
         internal static float maxRange = 1000f * 1000f;
-        internal static float lockAreaWidth = 0.22f;
-        internal static float lockAreaHeight = 0.32f;
+        internal static float maxRangeSqr = 1000f * 1000f;
+        internal static float lockAreaWidth = 0.22f;    //「中心から画面サイズの何%まで」なので、幅自体は2倍になることに注意
+        internal static float lockAreaHeight = 0.32f;   //「中心から画面サイズの何%まで」なので、高さ自体は2倍になることに注意
 
         //ロックオンの所要時間の最小・最大とその時の距離、これ以上/以下は所用時間が固定となる
         internal static float minLockTime = 0.3f;
@@ -36,6 +37,7 @@ namespace StaTSpace
             }
         }
 
+        //「中心から画面サイズの何%まで」なので、幅自体は2倍になることに注意
         public static float LockAreaWidth
         {
             get
@@ -44,6 +46,7 @@ namespace StaTSpace
             }
         }
 
+        //「中心から画面サイズの何%まで」なので、高さ自体は2倍になることに注意
         public static float LockAreaHeight
         {
             get
@@ -84,9 +87,12 @@ namespace StaTSpace
             }
         }
 
+        /// <summary>
+        /// ロックオン可能距離を変える関数
+        /// </summary>
         public static void ChangeMaxRange(float value)
         {
-            if(Mathf.Sqrt(maxLockTimeRangeSqr) > value)
+            if(Mathf.Sqrt(maxLockTimeRangeSqr) > value * value)
             {
                 Mod.Error("MaxRange must be smaller than MaxLockTimeRange. You must change MaxLockTimeRange before.");
             }
@@ -115,7 +121,7 @@ namespace StaTSpace
             maxLockTimeRangeSqr = maxRange * maxRange;
 
             LockTimeProportional = (maxTime - minTime) / (minRange * minRange + maxRange * maxRange);
-            LockTimeConstant = minTime - minRange * minRange * (maxTime - minTime) / (minRange * minRange + maxRange * maxRange);
+            LockTimeConstant = minTime - minRange * minRange * (maxTime - minTime) / (maxRange * maxRange - maxRange * maxRange);
 
         }
     }

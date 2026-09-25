@@ -177,7 +177,7 @@ namespace StaTSpace
             sqrDistance = Vector3.Dot(DistanceVector, DistanceVector);
 
             // 1. 距離(最も安価)
-            if (sqrDistance > StaTTargetConfig.maxRange)
+            if (sqrDistance > StaTTargetConfig.maxRangeSqr)
             {
                 return false;
             }
