@@ -1,0 +1,171 @@
+diff --git a/src/StabAndTarget_assem/StaTGameStateObserver.cs b/src/StabAndTarget_assem/StaTGameStateObserver.cs
+index 02bd9ab..b6b0968 100644
+--- a/src/StabAndTarget_assem/StaTGameStateObserver.cs
++++ b/src/StabAndTarget_assem/StaTGameStateObserver.cs
+@@ -28,6 +28,10 @@ namespace StaTSpace
+             //各ブロックのSafeAwake()より速い
+             if(StatMaster.levelSimulating && !IsSimulating)
+             {
++                //TargetControllerの初期化
++                StaTTargetController.SimulationStartInit();
++                StaTTargetControllerHost.SimulationStartInit();
++
+                 IsSimulating = true;
+                 Mod.Log("Simulation started");
+             }
+diff --git a/src/StabAndTarget_assem/StaTIFFBlockModule.cs b/src/StabAndTarget_assem/StaTIFFBlockModule.cs
+index 7273590..47a1b95 100644
+--- a/src/StabAndTarget_assem/StaTIFFBlockModule.cs
++++ b/src/StabAndTarget_assem/StaTIFFBlockModule.cs
+@@ -63,6 +63,9 @@ namespace StaTSpace
+         internal float lockTime;
+         internal bool currentAiming = false;
+ 
++        internal bool settingsLoaded = false;   //設定の読込みが済んでいるか
++        internal bool clientRegistered = false; //登録が完了したか
++
+         private bool UIColorInit = false;
+         public GameObject IFFIconObject;    //UIの親も兼ねる
+         public GameObject NameIconObject;
+@@ -219,6 +222,11 @@ namespace StaTSpace
+                 //ID登録命令
+                 sessionID = StatTIFFIDRegister.RegisterIFF(BlockBehaviour, this);
+             }
++            else  //クライアントならRegisterClientを試す
++            {
++                TryRegisterClient();
++            }
++
+         }
+ 
+         //リスポorシミュ停止時
+@@ -233,9 +241,16 @@ namespace StaTSpace
+         //OnGUIほど高頻度で回したくないのでこっちで
+         public override void SimulateUpdateAlways()
+         {
++            if(!alive)
++            {
++                return;
++            }
++
++            //UIがオフの場合
+             if(!StaTStartingBlockScript.ActivateUI)
+             {
+                 IFFIconObject.SetActive(false);
++                LastVisible = false;
+                 return;
+             }
+ 
+@@ -289,12 +304,41 @@ namespace StaTSpace
+             }
+         }
+ 
++        /// <summary>
++        /// 被撃破時に他Modから呼ばせる処理。
++        /// </summary>
+         public void Dead()
+         {
++            //二重呼び出しの防止
++            if (!alive)
++            {
++                return;
++            }
++
+             alive = false;
++
++            //被ロック状態を解除
++            lockState = StaTLockState.None;
++            currentAiming = false;
++
++            //アイコン自体をオフに
++            IFFIconObject.SetActive(false);
+             StatTIFFIDRegister.RemoveMe(sessionID);
+         }
+ 
++        //sessionIDの受信と設定の読込みが行われていればRegisterIFFClientを行う関数。MessageController側からも呼ぶ
++        internal void TryRegisterClient()
++        {
++            //設定の読込みがまだ or IDを受信していない or 登録済 なら何もしない
++            if (!settingsLoaded || sessionID == 100000 || clientRegistered)
++            {
++                return;
++            }
++
++            StatTIFFIDRegister.RegisterIFFClient(sessionID, BlockBehaviour, this);
++            clientRegistered = true;
++        }
++
+         public void InitUI()
+         {
+             //終わってたらスルー
+diff --git a/src/StabAndTarget_assem/StaTMessageController.cs b/src/StabAndTarget_assem/StaTMessageController.cs
+index d711d4f..65d0d25 100644
+--- a/src/StabAndTarget_assem/StaTMessageController.cs
++++ b/src/StabAndTarget_assem/StaTMessageController.cs
+@@ -68,8 +68,11 @@ namespace StaTSpace
+             Block block = (Block)message.GetData(0);    //0: Block
+             int sessionID = (int)message.GetData(1);    //1: SessionID
+ 
+-            //IFFを登録（SessionID, BlockBehaviour, StaTIFFBlockModuleBehaviour）
+-            StatTIFFIDRegister.RegisterIFFClient(sessionID, block.InternalObject, block.GameObject.GetComponent<StaTIFFBlockModuleBehaviour>());
++            //IFFBehaviourを取得しsessionIDを書き換えることで、TryRegisterClientの条件2を通過
++            var iff = block.GameObject.GetComponent<StaTIFFBlockModuleBehaviour>();
++            iff.sessionID = sessionID;
++
++            iff.TryRegisterClient();   // OnSimulateStart が済んでいればここで登録される
+         }
+ 
+         /// <summary>
+diff --git a/src/StabAndTarget_assem/StaTStartingBlockScript.cs b/src/StabAndTarget_assem/StaTStartingBlockScript.cs
+index c7d739b..737cd16 100644
+--- a/src/StabAndTarget_assem/StaTStartingBlockScript.cs
++++ b/src/StabAndTarget_assem/StaTStartingBlockScript.cs
+@@ -124,14 +124,7 @@ namespace StaTSpace
+                         StaTTargetController.MyTeam = MPTeam.None;
+                     }
+ 
+-                    //TargetControllerが初期化されていない場合は初期化（ついでにこれでリスポ時は動かない）
+-                    if (!StaTTargetController.init)
+-                    {
+-                        StaTTargetController.SimulationStartInit();
+-                        StaTTargetControllerHost.SimulationStartInit();
+-
+-                        Instance = this;
+-                    }
++                    Instance = this;
+                 }
+             }
+         }
+diff --git a/src/StabAndTarget_assem/StatTIFFIDRegister.cs b/src/StabAndTarget_assem/StatTIFFIDRegister.cs
+index d58b0f5..aed7641 100644
+--- a/src/StabAndTarget_assem/StatTIFFIDRegister.cs
++++ b/src/StabAndTarget_assem/StatTIFFIDRegister.cs
+@@ -181,21 +181,17 @@ namespace StaTSpace
+             //被照準状態かの確認を、各ロック済辞書を消す前に行う
+             bool wasCurrentAim = (StaTTargetController.CurrentAimID == SessionID);
+ 
+-            if(StaTTargetController.PrimaryLockedList.Contains(SessionID))
+-            {
+-                StaTTargetController.PrimaryLockedList.Remove(SessionID);
+-            }
+-
+-            if (StaTTargetController.SecondaryLockedList.Contains(SessionID))
+-            {
+-                StaTTargetController.SecondaryLockedList.Remove(SessionID);
+-            }
++            //一次/二次ロック済リストから削除する。Remove()はキーの確認が不要
++            StaTTargetController.PrimaryLockedList.Remove(SessionID);
++            StaTTargetController.SecondaryLockedList.Remove(SessionID);
+ 
+-            if (StaTTargetController.SecondaryLockingTimerDict.ContainsKey(SessionID))
++            //二次ロック準備中の場合は音を止めさせる処理も必要
++            if (StaTTargetController.SecondaryLockingTimerDict.Remove(SessionID))
+             {
+-                StaTTargetController.SecondaryLockingTimerDict.Remove(SessionID);
++                StaTSoundController.Instance.StopLocking();
+             }
+ 
++            //最後にターゲットされていた場合はターゲット再選択を行わせる
+             if(wasCurrentAim)
+             {
+                 StaTTargetController.Instance.AutoReselect();

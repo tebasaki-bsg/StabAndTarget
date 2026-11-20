@@ -71,6 +71,9 @@
 		<Slider displayName="Min Distance" key="targetingpod-min-distance" min="0" max="1000" default="100" unclamped="true"/>
 		<Slider displayName="Bullet Speed" key="targetingpod-bulletspeed" min="0" max="2000" default="800" unclamped="true"/>
 		<Slider displayName="Damper" key="targetingpod-damper" min="0" max="200" default="50" unclamped="true"/>
+		<Key displayName="Manual" key="targetingpod-manual" default="V" />
+		<Toggle displayName="Toggle to Manual" key="targetingpod-manual-toggle" default="false" />
+		<Toggle displayName="Use Gravity" key="targetingpod-usegravity" default="false" />
 		
 	</ModuleMapperTypes>
 
@@ -83,6 +86,9 @@
 			<DamperSlider key="targetingpod-damper" />
 			<ActivateKey key="targetingpod-activate" />
 			<IsEnemyToggle key="targetingpod-isenemy" />
+			<ManualKey key="targetingpod-manual" />
+			<ToggleManualToggle key="targetingpod-manual-toggle" />
+			<UseGravityToggle key="targetingpod-usegravity" />
 			
 		</StaTTargetingPodBlockModule>
 	</Modules>

@@ -1,158 +1,132 @@
-using System;
+ï»¿using System;
 using System.Collections.Generic;
-using System.ComponentModel;
-using System.Xml.Serialization;
 using Modding;
-using Modding.Modules;
 using Modding.Blocks;
-using Modding.Common;
 using UnityEngine;
 using UnityEngine.UI;
 using Localisation;
+using StaTSpace.Modules;
 
 namespace StaTSpace
 {
-	public class Mod : ModEntryPoint
-	{
-		public static GameObject StaTMod;
-		public static Canvas ModCanvas;
-		public static GameObject TargetController;
-		public static GameObject GameStateObserver;
-		public static GameObject SoundController;
-		public static bool isJapanese = SingleInstance<LocalisationManager>.Instance.currLangName.Contains("“ú–{Œê");
+    /// <summary>
+    /// Mod ã®èµ·ç‚¹ã€‚å¸¸é§ã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã®ç”Ÿæˆã€ãƒ–ãƒ­ãƒƒã‚¯ãƒ¢ã‚¸ãƒ¥ãƒ¼ãƒ«ã®ç™»éŒ²ã€é€šä¿¡ã®åˆæœŸåŒ–ã‚’è¡Œã†ã€‚
+    /// </summary>
+    public class Mod : ModEntryPoint
+    {
+        internal static GameObject StaTMod;
+        internal static Canvas ModCanvas;
+        internal static bool isJapanese = SingleInstance<LocalisationManager>.Instance.currLangName.Contains("æ—¥æœ¬èª");
 
-		public static Dictionary<string, Transform> StabBaseDict;   //StabBase‚ğ‚Ü‚Æ‚ß‚½‚à‚Ì
+        internal static Dictionary<string, Transform> StabBaseDict;   //StabBaseã‚’ã¾ã¨ã‚ãŸã‚‚ã®ï¼ˆã‚¹ã‚¿ãƒ“ãƒ©ã‚¤ã‚¶ãƒ¼ç”¨ï¼‰
 
-		//Mod.Log(), Mod.Warning(), Mod.Error();
-		public static void Log(string msg)
-		{
-			Debug.Log("StaT Log: " + msg);
-		}
-		public static void Warning(string msg)
-		{
-			Debug.LogWarning("StaT Warning: " + msg);
-		}
-		public static void Error(string msg)
-		{
-			Debug.LogError("StaT Error: " + msg);
-		}
+        internal static void Log(string msg)
+        {
+            Debug.Log("StaT Log: " + msg);
+        }
+        internal static void Warning(string msg)
+        {
+            Debug.LogWarning("StaT Warning: " + msg);
+        }
+        internal static void Error(string msg)
+        {
+            Debug.LogError("StaT Error: " + msg);
+        }
 
-		public override void OnLoad()
-		{
-			// Called when the mod is loaded.
+        public override void OnLoad()
+        {
+            //å¸¸é§ã‚ªãƒ–ã‚¸ã‚§ã‚¯ãƒˆã€‚ã‚·ãƒ¼ãƒ³ã‚’ã¾ãŸã„ã§æ®‹ã™
+            StaTMod = new GameObject("StaTMod");
+            UnityEngine.Object.DontDestroyOnLoad(StaTMod);
+            ModCanvas = StaTMod.AddComponent<Canvas>();
+            ModCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            ModCanvas.sortingOrder = 0;
+            ModCanvas.gameObject.layer = LayerMask.NameToLayer("HUD");
 
-			//MBSMod‚ğì¬AƒV[ƒ“ƒ`ƒFƒ“ƒW‚µ‚Ä‚à‰ó‚³‚È‚¢‚æ‚¤‚É
-			StaTMod = new GameObject("StaTMod");
-			UnityEngine.Object.DontDestroyOnLoad(StaTMod);
-			ModCanvas = StaTMod.AddComponent<Canvas>();
-			ModCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
-			ModCanvas.sortingOrder = 0;
-			ModCanvas.gameObject.layer = LayerMask.NameToLayer("HUD");
+            CanvasScaler scaler = StaTMod.AddComponent<CanvasScaler>();
+            scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;   //1080p ã‚’åŸºæº–ã«ç”»é¢ã‚µã‚¤ã‚ºã§æ‹¡ç¸®
+            scaler.referenceResolution = new Vector2(1920f, 1080f);
 
-			CanvasScaler scaler = StaTMod.AddComponent<CanvasScaler>();   //‰æ–ÊƒTƒCƒY‚É‰‚¶‚ÄUI‚ğƒXƒP[ƒŠƒ“ƒO‚·‚é‚½‚ß‚ÌƒRƒ“ƒ|[ƒlƒ“ƒg‚ğƒAƒ^ƒbƒ`‚·‚é
-			scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;	//‰æ–ÊƒTƒCƒY‚É‰‚¶‚ÄƒXƒP[ƒŠƒ“ƒO‚·‚éƒ‚[ƒh
-			scaler.referenceResolution = new Vector2(1920f, 1080f);	//1080p‚ğƒx[ƒX‚Æ‚·‚é
+            CreateChild<StaTTargetController>("StaTTargetController");
+            CreateChild<StaTGameStateObserver>("StaTGameStateObserver");
+            CreateChild<StaTSoundController>("StaTSoundController");
+            CreateChild<StaTUILayer>("StaTUILayer");
 
-			//ƒƒbƒNƒIƒ“ˆ—‚ğs‚¤ƒIƒuƒWƒFƒNƒg
-			TargetController = new GameObject("StaTTargetController");
-			TargetController.transform.SetParent(StaTMod.transform);
-			TargetController.AddComponent<StaTTargetController>();
+            //ã‚³ã‚¢ãƒ–ãƒ­ãƒƒã‚¯ã«ã‚¹ã‚¯ãƒªãƒ—ãƒˆã‚’è²¼ã‚‹ä¿‚
+            SingleInstance<BlockSelector>.Instance.transform.parent = StaTMod.transform;
 
-			//ƒQ[ƒ€‚Ìó‘ÔiƒVƒ~ƒ…’†‚©‚È‚Çj‚ğŠÄ‹‚·‚éƒIƒuƒWƒFƒNƒg
-			GameStateObserver = new GameObject("StaTGameStateObserver");
-			GameStateObserver.transform.SetParent(StaTMod.transform);
-			GameStateObserver.AddComponent<StaTGameStateObserver>();
+            //ã‚¹ã‚¿ãƒ“ãƒ©ã‚¤ã‚¶ãƒ¼ç”¨ã®è¾æ›¸
+            StabBaseDict = new Dictionary<string, Transform>();
 
-			//ƒQ[ƒ€‚Ìó‘ÔiƒVƒ~ƒ…’†‚©‚È‚Çj‚ğŠÄ‹‚·‚éƒIƒuƒWƒFƒNƒg
-			SoundController = new GameObject("StaTSoundController");
-			SoundController.transform.SetParent(StaTMod.transform);
-			SoundController.AddComponent<StaTSoundController>();
+            //XML ã§ä½¿ãˆã‚‹ã‚ˆã†ã«ãƒ¢ã‚¸ãƒ¥ãƒ¼ãƒ«ã‚’ç™»éŒ²
+            Modding.Modules.CustomModules.AddBlockModule<StaTStabBaseBlockModule, StaTStabBaseBlockModuleBehaviour>("StaTStabBaseBlockModule", true);
+            Modding.Modules.CustomModules.AddBlockModule<StaTStabSlaveBlockModule, StaTStabSlaveBlockModuleBehaviour>("StaTStabSlaveBlockModule", true);
+            Modding.Modules.CustomModules.AddBlockModule<StaTIFFBlockModule, StaTIFFBlockModuleBehaviour>("StaTIFFBlockModule", true);
+            Modding.Modules.CustomModules.AddBlockModule<StaTTargetingPodBlockModule, StaTTargetingPodBlockModuleBehaviour>("StaTTargetingPodBlockModule", true);
 
-			//BlockSelector‚ğBW2_UI‚É’Ç‰Á
-			SingleInstance<BlockSelector>.Instance.transform.parent = StaTMod.transform;
+            //ãƒ¡ãƒƒã‚»ãƒ¼ã‚¸ç¨®åˆ¥ã¯ä½œæˆé †ã§ ID ãŒæ±ºã¾ã‚‹ã®ã§ã€å…¨ç«¯æœ«ã§åŒã˜é †ã«ä½œã‚‹
+            StaTTargetNet.Initialize();
+        }
 
-			//Še«‘‚ğ‰Šú‰»
-			StabBaseDict = new Dictionary<string, Transform> { };
+        private static T CreateChild<T>(string name) where T : Component
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(StaTMod.transform, false);
+            return go.AddComponent<T>();
+        }
 
-			//ŠeModule‚ÆBehaviour‚ğƒZƒbƒg‚É‚µAXMLã‚Åg‚¦‚é‚æ‚¤‚É
-			Modding.Modules.CustomModules.AddBlockModule<StaTStabBaseBlockModule, StaTStabBaseBlockModuleBehaviour>("StaTStabBaseBlockModule", true);
-			Modding.Modules.CustomModules.AddBlockModule<StaTStabSlaveBlockModule, StaTStabSlaveBlockModuleBehaviour>("StaTStabSlaveBlockModule", true);
-			Modding.Modules.CustomModules.AddBlockModule<StaTIFFBlockModule, StaTIFFBlockModuleBehaviour>("StaTIFFBlockModule", true);
-			Modding.Modules.CustomModules.AddBlockModule<StaTTargetingPodBlockModule, StaTTargetingPodBlockModuleBehaviour>("StaTTargetingPodBlockModule", true);
+        /// <summary>
+        /// Vector3.SignedAngle ã®ä»£æ›¿ï¼ˆUnity 5.4 ã«ç„¡ã„ãŸã‚ï¼‰ã€‚from ã‹ã‚‰ to ã¸ã®è§’åº¦ã‚’ axis åŸºæº–ã®ç¬¦å·ä»˜ãï¼ˆ-180ã€œ180åº¦ï¼‰ã§è¿”ã™ã€‚
+        /// </summary>
+        internal static float SignedAngle(Vector3 from, Vector3 to, Vector3 axis)
+        {
+            float unsignedAngle = Vector3.Angle(from, to);
+            float sign = Mathf.Sign(Vector3.Dot(Vector3.Cross(from, to), axis));
+            return unsignedAngle * sign;
+        }
+    }
 
-			StaTMessageController.SetUpMessage();
-		}
+    /// <summary>
+    /// ãƒ–ãƒ­ãƒƒã‚¯è¨­ç½®æ™‚ã«ã€ã‚³ã‚¢ãƒ–ãƒ­ãƒƒã‚¯ã¸ã‚¹ã‚¯ãƒªãƒ—ãƒˆã‚’è²¼ã‚Šä»˜ã‘ã‚‹ã‚¯ãƒ©ã‚¹ã€‚
+    /// </summary>
+    internal class BlockSelector : SingleInstance<BlockSelector>
+    {
+        private readonly Dictionary<string, Type> BlockDict = new Dictionary<string, Type>
+        {
+            {"StartingBlock", typeof(StaTStartingBlockScript) }
+        };
 
-		/// <summary>
-		/// Vector3.SignedAngle‚Ì‘ã‘ÖŠÖ”iUnity 5.4‚É–³‚¢‚½‚ß©ìj
-		/// from‚©‚çto‚Ö‚ÌŠp“x‚ğAaxis‚ğŠî€‚É•„†•t‚«i-180`180“xj‚Å•Ô‚·
-		/// </summary>
-		public static float SignedAngle(Vector3 from, Vector3 to, Vector3 axis)
-		{
-			// ‚Ü‚¸•„†‚È‚µ‚ÌŠp“x‚ğ‹‚ß‚éi0`180“xj
-			float unsignedAngle = Vector3.Angle(from, to);
+        public override string Name
+        {
+            get { return "StaTBlockSelector"; }
+        }
 
-			// •„†‚ğŒˆ‚ß‚éFfrom ~ toiŠOÏj‚ª axis ‚Æ“¯‚¶Œü‚«‚©‹tŒü‚«‚©
-			Vector3 cross = Vector3.Cross(from, to);
-			float sign = Mathf.Sign(Vector3.Dot(cross, axis));
+        public void Awake()
+        {
+            Events.OnBlockInit += AddScript;
+        }
 
-			return unsignedAngle * sign;
-		}
-	}
+        private void AddScript(Block block)
+        {
+            BlockBehaviour internalObject = block.BuildingBlock.InternalObject;
 
-	/// <summary>
-	/// ƒuƒƒbƒNİ’u‚ÉƒXƒNƒŠƒvƒg‚ğ“\‚è•t‚¯‚éƒNƒ‰ƒX
-	/// </summary>
-	public class BlockSelector : SingleInstance<BlockSelector>
-	{
-		// ƒuƒƒbƒN‚ÌID‚ÆA’Ç‰Á‚µ‚½‚¢ƒXƒNƒŠƒvƒg‚ğ•R‚Ã‚¯‚½«‘
-		public Dictionary<string, Type> BlockDict = new Dictionary<string, Type>
-		{
-//ƒRƒAƒuƒƒbƒN
-			{"StartingBlock", typeof(StaTStartingBlockScript) }
+            Type type;
+            if (!BlockDict.TryGetValue(internalObject.name, out type))
+            {
+                return;
+            }
 
-		};
-
-		// ƒvƒƒpƒeƒB
-		public override string Name
-		{
-			get
-			{
-				return "StaTBlockSelector";
-			}
-		}
-
-		public void Awake()
-		{
-			// ƒuƒƒbƒN‚ğİ’u‚µ‚½ê‡‚ÉŒÄ‚Ño‚³‚ê‚éƒAƒNƒVƒ‡ƒ“‚ÉAAddScript‚Æ‚¢‚¤ƒƒ\ƒbƒh‚ğ’Ç‰Á‚·‚é
-			Events.OnBlockInit += new Action<Block>(AddScript);
-		}
-
-		// ƒuƒƒbƒNİ’u‚ÉA‚»‚ÌƒuƒƒbƒN‚ÉŠ’è‚ÌƒXƒNƒŠƒvƒg‚ğ“\‚è•t‚¯‚éŠÖ”
-		public void AddScript(Block block)
-		{
-			BlockBehaviour internalObject = block.BuildingBlock.InternalObject;
-
-			// ‚»‚ÌƒuƒƒbƒN‚ªƒXƒNƒŠƒvƒg‚ğ“\‚è•t‚¯‚é‚×‚«ƒuƒƒbƒN‚Å‚ ‚é‚È‚çA“\‚è•t‚¯‚é
-			if (BlockDict.ContainsKey(internalObject.name))
-			{
-				Type type = BlockDict[internalObject.name];
-				try
-				{
-					// ‚Ü‚¾Š’è‚ÌƒXƒNƒŠƒvƒg‚ª“\‚è•t‚¯‚ç‚ê‚Ä‚¢‚È‚¢ê‡‚É‚Ì‚İA“\‚è•t‚¯‚é
-					if (internalObject.GetComponent(type) == null)
-					{
-						internalObject.gameObject.AddComponent(type);
-					}
-				}
-				catch
-				{
-					Mod.Error("StaT AddScript Error!");
-				}
-				return;
-			}
-		}
-
-
-	}
+            try
+            {
+                if (internalObject.GetComponent(type) == null)
+                {
+                    internalObject.gameObject.AddComponent(type);
+                }
+            }
+            catch (Exception ex)
+            {
+                Mod.Error("AddScript failed: " + ex);
+            }
+        }
+    }
 }

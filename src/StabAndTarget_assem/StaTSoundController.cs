@@ -1,146 +1,187 @@
-﻿using System;
-using System.Collections.Generic;
-using System.ComponentModel;
-using System.Xml.Serialization;
+﻿using UnityEngine;
 using Modding;
-using Modding.Modules;
-using Modding.Serialization;
-using Modding.Blocks;
-using Modding.Common;
-using UnityEngine;
-using Vector3 = UnityEngine.Vector3;
-using UnityEngine.UI;
-using Localisation;
 
 namespace StaTSpace
 {
-    public class StaTSoundController : MonoBehaviour
+    /// <summary>
+    /// ロック中の音（ループ、最大 8 つ）、ロック完了の音（単発）、被ミサイル警告の音（周期的な単発）。
+    /// </summary>
+    internal sealed class StaTSoundController : MonoBehaviour
     {
-        public static StaTSoundController Instance { get; private set; }   //シングルトン
+        internal static StaTSoundController Instance { get; private set; }
 
-        public const int SourceChannel = 8; //同時再生は8個
+        private const int LoopChannels = 8;
 
-        public AudioSource[] LoopSources;
-        public AudioClip LockingSound;
-        public AudioClip LockedSound;
+        private AudioSource[] loopSources;
+        private AudioSource oneShotSource;
+        private AudioSource alertSource;
 
-        public AudioSource audioSourceOneShot;
+        private ModAudioClip lockingClip;
+        private ModAudioClip lockedClip;
+        private ModAudioClip alertClip;
 
-        public void Awake()
+        private float nextAlertTime;
+        private bool alertWasActive;
+
+        private void Awake()
         {
             Instance = this;
 
-            LockingSound = ModAudioClip.GetAudioClip("Locking");
-            LockedSound = ModAudioClip.GetAudioClip("Locked");
+            //音の素材は読み込みが遅れることがあるので、鳴らすときに取り出す
+            lockingClip = ModResource.GetAudioClip("Locking");
+            lockedClip = ModResource.GetAudioClip("Locked");
+            alertClip = ModResource.GetAudioClip("Alert");
 
-            audioSourceOneShot = gameObject.AddComponent<AudioSource>();
-            audioSourceOneShot.playOnAwake = false;
-            audioSourceOneShot.spatialBlend = 0f;
-
-            LoopSources = InitializeAudioSources();
-        }
-        /// <summary>
-        /// お手本のAudioSourceの設定を、配列の全要素にコピーして初期化する
-        /// </summary>
-        public AudioSource[] InitializeAudioSources()
-        {
-            AudioSource[] audioSources = new AudioSource[SourceChannel];
-
-            for (int i = 0; i < SourceChannel; i++)
+            oneShotSource = CreateSource();
+            alertSource = CreateSource();
+            loopSources = new AudioSource[LoopChannels];
+            for (int i = 0; i < LoopChannels; i++)
             {
-                // 新しいAudioSourceをこのGameObjectに追加
-                AudioSource src = gameObject.AddComponent<AudioSource>();
-
-                // お手本の設定を1つ1つコピーする
-                CopyAudioSourceSettings(audioSourceOneShot, src);
-
-                audioSources[i] = src;
+                loopSources[i] = CreateSource();
+                loopSources[i].loop = true;
             }
-
-            return audioSources;
         }
 
-        /// <summary>
-        /// AudioSourceの設定を、fromからtoへコピーする関数
-        /// </summary>
-        public void CopyAudioSourceSettings(AudioSource from, AudioSource to)
+        private AudioSource CreateSource()
         {
-            to.playOnAwake = from.playOnAwake;  // 使い回すので自動再生はオフにする
-            to.spatialBlend = from.spatialBlend;
+            var source = gameObject.AddComponent<AudioSource>();
+            source.playOnAwake = false;
+            source.spatialBlend = 0f;
+            return source;
         }
 
-        /// <summary>
-        /// Locked音を鳴らす
-        /// </summary>
-        public void PlayLocked()
+        /// <summary>鳴らしているロック中の音の数を、ロック準備中の数（最大 8）に合わせる。変化が無ければ何もしない。</summary>
+        internal static void SetLockingCount(int count)
         {
-            audioSourceOneShot.PlayOneShot(LockedSound);
-        }
+            if (Instance == null) return;
+            var sources = Instance.loopSources;
+            int target = Mathf.Clamp(count, 0, LoopChannels);
 
-        /// <summary>
-        /// Locking音（ループ）を新たに1つ鳴らす
-        /// 空いているソースを探して再生する
-        /// </summary>
-        public void PlayLocking()
-        {
-            // 空いている（再生中でない）ソースを探す
-            for (int i = 0; i < SourceChannel; i++)
+            int playing = 0;
+            for (int i = 0; i < LoopChannels; i++)
             {
-                if (!LoopSources[i].isPlaying)
+                if (sources[i].isPlaying) playing++;
+            }
+            if (playing == target) return;
+
+            AudioClip clip = Clip(Instance.lockingClip);
+            for (int i = 0; i < LoopChannels && playing != target; i++)
+            {
+                if (playing < target && !sources[i].isPlaying && clip != null)
                 {
-                    LoopSources[i].clip = LockingSound;
-                    LoopSources[i].loop = true;   // ループ再生
-                    LoopSources[i].Play();
-                    return;
+                    sources[i].clip = clip;
+                    sources[i].Play();
+                    playing++;
+                }
+                else if (playing > target && sources[i].isPlaying)
+                {
+                    sources[i].Stop();
+                    playing--;
                 }
             }
-
-            // 全て使用中の場合は鳴らさない
         }
 
-        /// <summary>
-        /// 再生中のもののうち、一番番号が若い（インデックスが小さい）ものを止める関数
-        /// </summary>
-        public void StopLocking()
+        internal static void PlayLocked()
         {
-            // インデックスの小さい順に見て、最初に見つかった再生中のものを止める
-            for (int i = 0; i < SourceChannel; i++)
-            {
-                if (LoopSources[i].isPlaying)
-                {
-                    LoopSources[i].Stop();
-                    return;  // 1つ止めたら終了
-                }
-            }
-
-            // 再生中のものが無ければ何もしない
+            if (Instance == null) return;
+            AudioClip clip = Clip(Instance.lockedClip);
+            if (clip != null) Instance.oneShotSource.PlayOneShot(clip);
         }
 
-        /// <summary>
-        /// 音量を変える関数
-        /// </summary>
-        public void ChangeVolume(float volume)
+        internal static void ChangeVolume(float volume)
         {
-            audioSourceOneShot.volume = volume;
-
-            for (int i = 0; i < SourceChannel; i++)
+            if (Instance == null) return;
+            Instance.oneShotSource.volume = volume;
+            Instance.alertSource.volume = volume;
+            for (int i = 0; i < LoopChannels; i++)
             {
-                LoopSources[i].volume = volume;
+                Instance.loopSources[i].volume = volume;
             }
         }
 
-        /// <summary>
-        /// 全てのロック準備音を止める関数
-        /// </summary>
-        public void StopAllSound()
+        internal static void StopAll()
         {
-            for (int i = 0; i < SourceChannel; i++)
+            if (Instance == null) return;
+            for (int i = 0; i < LoopChannels; i++)
             {
-                if (LoopSources[i].isPlaying)
-                {
-                    LoopSources[i].Stop();
-                }
+                Instance.loopSources[i].Stop();
             }
+            Instance.alertSource.Stop();
+            Instance.alertWasActive = false;
+        }
+
+        /// <summary>被ミサイル警告の音。周期は実時間で数える（UI が OFF でも鳴らす）。</summary>
+        private void Update()
+        {
+            if (!StaTSim.IsSimulating || !StaTAlert.IsActive)
+            {
+                alertWasActive = false;
+                return;
+            }
+
+            float now = Time.unscaledTime;
+            float interval = StaTAlert.Interval;
+
+            if (!alertWasActive)
+            {
+                alertWasActive = true;
+                nextAlertTime = now;   //警告が始まったらすぐ鳴らす
+            }
+            else if (nextAlertTime - now > interval)
+            {
+                nextAlertTime = now + interval;   //周期が短くなったら、次に鳴るまでの残り時間もすぐ縮める
+            }
+
+            if (now >= nextAlertTime)
+            {
+                AudioClip clip = Clip(alertClip);
+                if (clip != null) alertSource.PlayOneShot(clip);
+                nextAlertTime = now + interval;
+            }
+        }
+
+        private static AudioClip Clip(ModAudioClip resource)
+        {
+            return resource != null ? resource.AudioClip : null;
+        }
+    }
+
+    /// <summary>被ミサイル警告の状態。利用側 Mod が周期を報告し、0.2 秒途切れたら止まる。</summary>
+    internal static class StaTAlert
+    {
+        private const float Window = 0.2f;   //[s, 実時間]
+
+        private static float lastReportTime = -1f;
+        private static float bestTime = -1f;
+        private static float bestInterval;
+
+        internal static void Report(float interval)
+        {
+            float now = Time.unscaledTime;
+            //直近 0.2 秒の中で一番短い周期を使う
+            if (now - bestTime > Window || interval <= bestInterval)
+            {
+                bestInterval = interval;
+                bestTime = now;
+            }
+            lastReportTime = now;
+        }
+
+        internal static bool IsActive
+        {
+            get { return lastReportTime >= 0f && Time.unscaledTime - lastReportTime <= Window; }
+        }
+
+        internal static float Interval
+        {
+            get { return bestInterval; }
+        }
+
+        internal static void Reset()
+        {
+            lastReportTime = -1f;
+            bestTime = -1f;
+            bestInterval = 0f;
         }
     }
 }

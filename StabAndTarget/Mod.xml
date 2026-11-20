@@ -141,6 +141,7 @@ Add stabilizer, lock-on system and targeting pod. <!-- FIX: Insert a short descr
 
 		<AudioClip name="Locking" path="sound/Locking.wav" />
 		<AudioClip name="Locked" path="sound/Locked.wav" />
+		<AudioClip name="Alert" path="sound/Alert.wav" />
 
 		<Texture name="icon" path="png/icon.png" />
 	</Resources>

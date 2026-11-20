@@ -1,457 +1,348 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
+﻿using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using UnityEngine;
-using Vector3 = UnityEngine.Vector3;
-using Modding;
-using Modding.Common;
+using StaTSpace.Api;
 
 namespace StaTSpace
 {
     /// <summary>
-    /// IFFブロックの辞書と、ロックオンを行うクラス。
-    /// IFFDict: 全てのIFFが入る辞書
-    /// IFFTeamListDict: チームと、そのチームが敵となるIFFのIDをまとめたリストを紐づける辞書
-    /// IFFDictForEnemy: 敵側（IFF.IsEnemyがオンの、事実上六番目のチーム）が使う辞書。ロックオンはせず、距離等で照準対象を切り替える
-    /// PrimaryLockedList: 一次ロック（ロック可能領域内侵入で即完了）済のIFFのリスト
-    /// SecondaryLockingTimerDict: 二次ロックまでの残り時間
-    /// SecondaryLockedList: 二次ロック済のIFFのリスト
-    /// PlayerLockedListDict: 各プレイヤーと、そのTargetingListを紐づける辞書
+    /// この端末のプレイヤーのロックオンを計算する。自機コアを持つ端末で毎 FixedUpdate に動く。
+    /// 一次ロック: ロック可能領域に入った瞬間。二次ロック: そこからタイマーが 0 になったとき。
     /// </summary>
-    public class StaTTargetController : MonoBehaviour
+    internal sealed class StaTTargetController : MonoBehaviour
     {
-        /// <summary>
-        /// IFFの取り扱いについて
-        /// ①IFFにSessionIDを与え、IFF全体をまとめたIFFDictに登録
-        /// ②チームごとに敵となるIFFのIDをまとめたIFFTeamListDictに登録
-        /// ③各プレイヤーのStaTTargetControllerが、IFFTeamListDict内の自チームのListから、ロックオン領域内にあるもののSessionIDを取得し、PrimaryLockedListに入れる（一次ロック）
-        /// ④SecondaryLockingDict[SessionID]が0以下になったら二次ロックが完了、SecondaryLockedListに入れる
-        /// ④-2: ロック準備中に領域を外れたらPrimaryLockedList, SecondaryLockedList, SecondaryLockingDictから削除
-        /// ④-3: 一次ロック時, 二次ロック完了時, ロック解除時にそのIFFに通知が飛ぶ
-        /// </summary>
+        internal static StaTTargetController Instance { get; private set; }
 
-        public static StaTTargetController Instance { get; private set; }   //シングルトン
+        internal static bool init;                 //シミュ開始時に自機コアが SimulationStartInit を呼ぶ
+        internal static int MyPlayerID;
+        internal static MPTeam MyTeam = MPTeam.None;
+        internal static Vector3 CorePosition;
+        internal static bool TargetChangePressed;  //コアの Update で立て、FixedUpdate で処理する
+        internal static Vector3 CamPosition;
+        internal static Vector3 CamForward = Vector3.forward;
 
-        //各辞書・リストの宣言（意味は上記を参照）
-        public static Dictionary<int, IFFEntry> IFFDict = new Dictionary<int, IFFEntry>();
-        public static Dictionary<MPTeam, List<int>> IFFTeamListDict = new Dictionary<MPTeam, List<int>>()
+        private static Camera mainCamera;
+
+        //ロック一覧。中身は Add / Remove / Clear だけで変え、作り直さない（読み取り専用の窓口が中身を映すため）
+        private static readonly List<int> primaryList = new List<int>();
+        private static readonly List<int> secondaryList = new List<int>();
+        internal static readonly ReadOnlyCollection<int> PrimaryView = primaryList.AsReadOnly();
+        internal static readonly ReadOnlyCollection<int> SecondaryView = secondaryList.AsReadOnly();
+
+        internal static int CurrentAimID = StaTTargeting.NoID;
+        internal static bool LockingSomething;
+
+        //集約側へ渡す内容が変わったか
+        private static bool listsDirty;
+        private static bool aimDirty;
+
+        private static readonly List<IFFEntry> buffer = new List<IFFEntry>();
+
+        internal static StaTLockState CurrentAimState
         {
-            {MPTeam.None, new List<int>() },
-            {MPTeam.Red, new List<int>() },
-            {MPTeam.Green, new List<int>() },
-            {MPTeam.Orange, new List<int>() },
-            {MPTeam.Blue, new List<int>() }
-        };
-        public static Dictionary<int, IFFEntry> IFFDictForEnemy = new Dictionary<int, IFFEntry>();
+            get
+            {
+                IFFEntry entry;
+                if (!LockingSomething || !StaTIFFRegistry.TryGet(CurrentAimID, out entry)) return StaTLockState.None;
+                return entry.LockState;
+            }
+        }
 
-        public static List<int> PrimaryLockedList = new List<int>();
-        public static Dictionary<int, float> SecondaryLockingTimerDict = new Dictionary<int, float>();
-        public static List<int> SecondaryLockedList = new List<int>();
-
-        public static bool init = false;    //シミュ開始時にfalseの場合はSimulationStartInit()を走らせる関数
-        public static int CurrentAimID = 10000; //自分が現在照準中の敵のID
-        public static int CurrentOrder = 0; //自分がロックオン中の敵のうち何番目を照準しているか
-        public static bool LockingSomething = false;    //何かしらをロックオンしているか（一次ロック含む）
-        public static int MyPlayerID = 0;   //自分のNetworkID,シミュ開始時に変更
-        public static MPTeam MyTeam = MPTeam.None;    //シミュ開始時にコアブロックから指定
-
-        public static Vector3 CorePosition; //コアブロックの座標
-        public static Vector3 CamPosition;
-        public static Vector3 CamForward;   //プレイヤーのカメラ方向
-        public static bool TargetChangePressed = false;  //ターゲット切替えキーが押されたかの確認, キーはコアブロックにある
-        public static Camera MainCamera;
-
-        private List<int> LastSentPrimary = new List<int>();    //最後にホストに送信したリスト
-        private List<int> LastSentSecondary = new List<int>();    //最後にホストに送信したリスト
-        
-        public void Awake()
+        private void Awake()
         {
             Instance = this;
         }
 
-        /// <summary>
-        /// 初期化。自分のNetworkIDを取得し、IFFTeamListDictを初期化。
-        /// シミュ開始時にコアブロックから呼ぶ。
-        /// </summary>
-        public static void SimulationStartInit()
+        /// <summary>シミュ開始時に自機コアから呼ぶ。</summary>
+        internal static void SimulationStartInit()
         {
-            CurrentAimID = 10000;
-            CurrentOrder = 0;
-            LockingSomething = false;
-
-            var localPlayer = Player.GetLocalPlayer();
-            MyPlayerID = localPlayer.NetworkId;
-
-            MainCamera = Camera.main;
-
-            init = true;
-        }
-
-        /// <summary>
-        /// ロックオン状態の確認→ターゲット切替えが押されていれば行う→クライアントがホストに各種情報を送信
-        /// </summary>
-        public void FixedUpdate()
-        {
-            if(StatMaster.PlayMode == BesiegePlayMode.BuildMode || StatMaster.PlayMode == BesiegePlayMode.Spectator)
+            Reset();
+            if (StatMaster.isMP)
             {
-                return;
-            }
-
-            if(!init)
-            {
-                return;
-            }
-
-            try
-            {
-                CamPosition = MainCamera.transform.position;
-                CamForward = MainCamera.transform.forward;
-            }
-            catch
-            {
-                Mod.Log("Failed to get transform");
-                return;
-            }
-            
-
-            //各IFFのロックオン状態を更新
-            UpdateLock(MyTeam, CorePosition, Time.fixedDeltaTime);
-
-            //ターゲット切替えボタンが押されていればターゲットを切替え
-            if (TargetChangePressed)
-            {
-                OnTargetChangePressed();
-                TargetChangePressed = false;
-            }
-            
-            //マルチじゃない or ホスト or ローカルシミュ
-            if (!StatMaster.isMP || StatMaster.isHosting || StatMaster.isLocalSim)
-            {
-                if(!LockingSomething)
-                {
-                    var info = StaTTargetControllerHost.PlayerTargetingInfoList[MyPlayerID];
-                    info.LockingSomething = false;
-                    info.CamPosition = CamPosition;
-                    info.CamForward = CamForward;
-                }
-                else
-                {
-                    var info = StaTTargetControllerHost.PlayerTargetingInfoList[MyPlayerID];
-                    info.LockingSomething = true;
-                    info.CurrentAimID = CurrentAimID;
-                    info.LockState = CurrentAimState();
-                    info.CurrentAimRigidbody = IFFDict[CurrentAimID].Rigidbody;
-                }
+                var local = Modding.Common.Player.GetLocalPlayer();
+                MyPlayerID = local != null ? local.NetworkId : 0;
             }
             else
             {
-                //ロック済リストが更新されていればホストに送信
-                SendLockListsIfChanged();
-
-                //何もロックして無ければカメラ方向、ロックしていれば照準中の対象をホストに送信
-                if (!LockingSomething)
-                {
-                    ModNetworking.SendToHost(StaTMessageController.CurrentCameraMessageType.CreateMessage(MyPlayerID, CamPosition, CamForward));
-                }
-                else
-                {
-                    ModNetworking.SendToHost(StaTMessageController.CurrentAimingMessageType.CreateMessage(MyPlayerID, CurrentAimID, CurrentAimState()));
-                }
+                MyPlayerID = 0;
             }
-
-            
+            mainCamera = Camera.main;
+            listsDirty = true;
+            aimDirty = true;
+            init = true;
         }
 
-        /// <summary>
-        /// ロック可能範囲内にいるか判定する関数
-        /// </summary>
-        public bool InRegion(int id, Vector3 corePos,
-              out float sqrDistance)
+        /// <summary>シミュ停止時に呼ぶ。</summary>
+        internal static void Reset()
         {
-            //IFFDictからBBを取得
-            BlockBehaviour iffBB = IFFDict[id].BlockBehaviour;
+            init = false;
+            primaryList.Clear();
+            secondaryList.Clear();
+            CurrentAimID = StaTTargeting.NoID;
+            LockingSomething = false;
+            TargetChangePressed = false;
+            listsDirty = false;
+            aimDirty = false;
+        }
 
-            //自機との距離の二乗を計算
-            Vector3 DistanceVector = iffBB.transform.position - corePos;
-            sqrDistance = Vector3.Dot(DistanceVector, DistanceVector);
+        private void FixedUpdate()
+        {
+            if (!init || !StaTSim.IsSimulating)
+            {
+                return;
+            }
+            if (StatMaster.PlayMode == BesiegePlayMode.BuildMode || StatMaster.PlayMode == BesiegePlayMode.Spectator)
+            {
+                return;
+            }
 
-            // 1. 距離(最も安価)
+            if (mainCamera == null)
+            {
+                mainCamera = Camera.main;
+                if (mainCamera == null) return;
+            }
+            Transform camTransform = mainCamera.transform;
+            CamPosition = camTransform.position;
+            CamForward = camTransform.forward;
+
+            UpdateLock(Time.fixedDeltaTime);
+
+            if (TargetChangePressed)
+            {
+                TargetChangePressed = false;
+                CycleTarget();
+            }
+
+            //鳴らす数をロック準備中の数に合わせる
+            StaTSoundController.SetLockingCount(primaryList.Count);
+
+            Publish();
+        }
+
+        /// <summary>自分の照準情報を、集約側なら直接、送信側なら通信で渡す。</summary>
+        private static void Publish()
+        {
+            if (StaTSim.IsAggregator)
+            {
+                var info = StaTTargetHost.GetOrCreate(MyPlayerID);
+                info.SetLocalCamera(CamPosition, CamForward);
+                info.LastUpdateTime = Time.unscaledTime;
+                bool changed = false;
+                if (aimDirty)
+                {
+                    info.LockingSomething = LockingSomething;
+                    info.CurrentAimID = CurrentAimID;
+                    info.LockState = CurrentAimState;
+                    aimDirty = false;
+                    changed = true;
+                }
+                if (listsDirty)
+                {
+                    info.SetLists(new List<int>(primaryList), new List<int>(secondaryList));
+                    listsDirty = false;
+                    changed = true;
+                }
+                if (changed)
+                {
+                    StaTTargeting.RaisePlayerTargetingUpdated(MyPlayerID);
+                }
+            }
+            else if (StaTSim.SendsToHost)
+            {
+                if (listsDirty)
+                {
+                    StaTTargetNet.MarkListsDirty();
+                    listsDirty = false;
+                }
+                aimDirty = false;
+                StaTTargetNet.ClientTick(LockingSomething, CurrentAimID, CurrentAimState, CamPosition, CamForward, primaryList, secondaryList);
+            }
+        }
+
+        // ---- ロック計算 ----
+
+        private static void UpdateLock(float dt)
+        {
+            //回している間に登録・削除が起きても壊れないよう、使い回しのバッファに写してから回す
+            buffer.Clear();
+            buffer.AddRange(StaTIFFRegistry.Entries);
+
+            for (int i = 0; i < buffer.Count; i++)
+            {
+                IFFEntry entry = buffer[i];
+                if (entry.Block == null) continue;   //掃除はゲーム状態の監視側が行う
+
+                float sqrDistance = 0f;
+                bool inRegion = StaTIFFRegistry.IsTargetableBy(entry, MyTeam) && InRegion(entry, out sqrDistance);
+
+                switch (entry.LockState)
+                {
+                    case StaTLockState.None:
+                        if (inRegion)
+                        {
+                            float lockTime = StaTTargetConfig.LockTimeFor(sqrDistance);
+                            entry.Timer = lockTime;
+                            entry.IFF.lockTime = lockTime;
+                            primaryList.Add(entry.ID);
+                            listsDirty = true;
+                            SetState(entry, StaTLockState.Primary);
+
+                            //照準が無いときだけ自動で選ぶ（手動で選んだ対象を優先する）
+                            if (!LockingSomething)
+                            {
+                                Select(entry.ID);
+                            }
+                        }
+                        break;
+
+                    case StaTLockState.Primary:
+                        if (!inRegion)
+                        {
+                            Unlock(entry);
+                            break;
+                        }
+                        entry.Timer -= dt;
+                        if (entry.Timer <= 0f)
+                        {
+                            primaryList.Remove(entry.ID);
+                            secondaryList.Add(entry.ID);
+                            listsDirty = true;
+                            SetState(entry, StaTLockState.Secondary);
+                            StaTSoundController.PlayLocked();
+                            if (CurrentAimID == entry.ID) aimDirty = true;
+                        }
+                        break;
+
+                    case StaTLockState.Secondary:
+                        if (!inRegion)
+                        {
+                            Unlock(entry);
+                        }
+                        break;
+                }
+            }
+        }
+
+        /// <summary>ロック可能領域内か。距離 → カメラの前方 → ビューポートの矩形の順に調べる。</summary>
+        private static bool InRegion(IFFEntry entry, out float sqrDistance)
+        {
+            Vector3 position = entry.Transform.position;
+            sqrDistance = (position - CorePosition).sqrMagnitude;
             if (sqrDistance > StaTTargetConfig.maxRangeSqr)
             {
                 return false;
             }
 
-            // 2. 前方判定（WorldToScreenPointのz座標が0以上）
-            if (MainCamera.WorldToScreenPoint(iffBB.transform.position).z < 0)
+            Vector3 viewport = mainCamera.WorldToViewportPoint(position);
+            if (viewport.z < 0f)
             {
                 return false;
             }
 
-            // 3. ビューポート矩形（0.5-幅 ≦ ビューポート座標x ≦ 0.5+幅 かつ 0.5-高さ ≦ ビューポート座標y ≦ 0.5+高さ の時のみtrue）
-            Vector3 viewPortVector = MainCamera.WorldToViewportPoint(iffBB.transform.position);
-            return viewPortVector.x >= 0.5f - StaTTargetConfig.LockAreaWidth && viewPortVector.x <= 0.5f + StaTTargetConfig.LockAreaWidth
-                && viewPortVector.y >= 0.5f - StaTTargetConfig.LockAreaHeight && viewPortVector.y <= 0.5f + StaTTargetConfig.LockAreaHeight;
+            return Mathf.Abs(viewport.x - 0.5f) <= StaTTargetConfig.lockAreaWidth
+                && Mathf.Abs(viewport.y - 0.5f) <= StaTTargetConfig.lockAreaHeight;
         }
 
-        /// <summary>
-        /// 各IFFのロックオン状態を更新する関数
-        /// </summary>
-        public void UpdateLock(MPTeam team, Vector3 corePos, float dt)
+        private static void Unlock(IFFEntry entry)
         {
-            if(!IFFTeamListDict.ContainsKey(team))
+            if (entry.LockState == StaTLockState.None) return;
+            primaryList.Remove(entry.ID);
+            secondaryList.Remove(entry.ID);
+            listsDirty = true;
+            SetState(entry, StaTLockState.None);
+            if (CurrentAimID == entry.ID)
             {
-                return;
+                AutoSelectFirst();
+            }
+        }
+
+        private static void SetState(IFFEntry entry, StaTLockState state)
+        {
+            entry.LockState = state;
+            entry.IFF.lockState = state;
+            StaTUILayer.OnLockStateChanged(entry);
+            StaTTargeting.RaiseLockStateChanged(entry.ID, state);
+        }
+
+        /// <summary>照準対象を id に変える（NoID で照準なし）。</summary>
+        private static void Select(int id)
+        {
+            if (CurrentAimID == id && LockingSomething == (id != StaTTargeting.NoID)) return;
+
+            IFFEntry entry;
+            if (StaTIFFRegistry.TryGet(CurrentAimID, out entry))
+            {
+                entry.IFF.currentAiming = false;
             }
 
-            foreach (int id in IFFTeamListDict[team])
-            {
-                IFFEntry iffEntry;
+            CurrentAimID = id;
+            LockingSomething = id != StaTTargeting.NoID;
 
-                if (!IFFDict.TryGetValue(id, out iffEntry) || iffEntry == null)
+            if (StaTIFFRegistry.TryGet(id, out entry))
+            {
+                entry.IFF.currentAiming = true;
+            }
+
+            aimDirty = true;
+            StaTTargeting.RaiseCurrentAimChanged(id);
+        }
+
+        /// <summary>並び順（二次ロック済みの後ろに一次ロック済み）の先頭を照準する。</summary>
+        private static void AutoSelectFirst()
+        {
+            if (secondaryList.Count > 0) Select(secondaryList[0]);
+            else if (primaryList.Count > 0) Select(primaryList[0]);
+            else Select(StaTTargeting.NoID);
+        }
+
+        /// <summary>ターゲット切替: 今の照準対象の位置から数えて次へ。位置は押すたびに数え直す。</summary>
+        private static void CycleTarget()
+        {
+            int count = secondaryList.Count + primaryList.Count;
+            if (count <= 1) return;
+
+            int index = secondaryList.IndexOf(CurrentAimID);
+            if (index < 0)
+            {
+                index = primaryList.IndexOf(CurrentAimID);
+                if (index >= 0) index += secondaryList.Count;
+            }
+
+            int next = (index + 1) % count;   //見つからなければ先頭
+            Select(next < secondaryList.Count ? secondaryList[next] : primaryList[next - secondaryList.Count]);
+        }
+
+        /// <summary>IFF の登録が消える直前に呼ばれる。ロック一覧から外し、照準中なら選び直す。</summary>
+        internal static void OnEntryRemoving(IFFEntry entry)
+        {
+            bool wasAim = CurrentAimID == entry.ID;
+            if (entry.LockState != StaTLockState.None)
+            {
+                primaryList.Remove(entry.ID);
+                secondaryList.Remove(entry.ID);
+                listsDirty = true;
+                entry.LockState = StaTLockState.None;
+                if (entry.IFF != null)
                 {
-                    //各辞書から外す
-                    PrimaryLockedList.Remove(id);
-                    SecondaryLockedList.Remove(id);
-
-                    //二次ロック準備中の場合は音を止めさせて辞書から外す
-                    if (SecondaryLockingTimerDict.ContainsKey(id))
-                    {
-                        StaTSoundController.Instance.StopLocking();
-
-                        SecondaryLockingTimerDict.Remove(id);
-                    }
-                    
-                    OnLockRemoved(id); // 6節: CurrentAimIdの再選択
-
-                    continue;
+                    entry.IFF.lockState = StaTLockState.None;
                 }
-
-                //距離とカメラ方向との内積, ロックオン領域内か判定する関数でも使う
-                float sqrDistance;
-                //ロック可能範囲内か
-                bool inRegion = InRegion(id, corePos, out sqrDistance);
-
-                //各リスト内にいるか
-                bool wasPrimary = PrimaryLockedList.Contains(id);
-                bool wasSecondary = SecondaryLockedList.Contains(id);
-
-                //ロック可能領域内にいる時
-                if (inRegion)
-                {
-                    //一次, 二次ロック済どちらにもいない場合
-                    if (!wasPrimary && !wasSecondary)
-                    {
-                        PrimaryLockedList.Add(id); // 一次ロック即時完了
-                        float lockTime = Mathf.Clamp(StaTTargetConfig.LockTimeProportional * sqrDistance + StaTTargetConfig.LockTimeConstant, StaTTargetConfig.minLockTime, StaTTargetConfig.maxLockTime);
-                        SecondaryLockingTimerDict[id] = lockTime;
-
-                        //そのIFFにロック状態を通知
-                        iffEntry.LockState = StaTLockState.Primary;
-                        iffEntry.IFFBehaviour.lockTime = lockTime;
-                        iffEntry.IFFBehaviour.LockStateChanged(StaTLockState.Primary);
-
-                        //ロック中の音を鳴らす
-                        StaTSoundController.Instance.PlayLocking();
-
-                        AutoReselect();
-                        
-                    }
-                    //二次ロック済にいる場合
-                    else if (wasSecondary)
-                    {
-                        continue;
-                    }
-                    //一次ロック済にいて二次ロック済にいない場合
-                    else if (wasPrimary && !wasSecondary)
-                    {
-                        float remain;
-                        if (SecondaryLockingTimerDict.TryGetValue(id, out remain))
-                        {
-                            remain -= dt;
-
-                            //二次ロック完了時
-                            if (remain <= 0f)
-                            {
-                                //一次ロック済・二次ロック準備の辞書から外し、二次ロック済に追加
-                                SecondaryLockingTimerDict.Remove(id);
-                                PrimaryLockedList.Remove(id);
-
-                                SecondaryLockedList.Add(id);
-
-                                //IFFにロックを通達
-                                iffEntry.LockState = StaTLockState.Secondary;
-                                iffEntry.IFFBehaviour.LockStateChanged(StaTLockState.Secondary);
-
-                                //ロック中の音を止め、ロック完了の音を鳴らす
-                                StaTSoundController.Instance.StopLocking();
-                                StaTSoundController.Instance.PlayLocked();
-
-                                AutoReselect();
-
-                            }
-                            else
-                            {
-                                SecondaryLockingTimerDict[id] = remain;
-                            }
-                        }
-                    }
-                }
-                //ロック可能範囲外の場合はロックオン済およびロックオン中から外す
-                else if (wasPrimary || wasSecondary)
-                {
-                    iffEntry.LockState = StaTLockState.None;
-                    iffEntry.IFFBehaviour.LockStateChanged(StaTLockState.None);
-
-                    //一次ロックの場合は一次ロックと二次ロック準備中のリストから外す
-                    PrimaryLockedList.Remove(id);
-                    SecondaryLockedList.Remove(id);
-
-                    //二次ロック準備中の場合は音を止めさせて辞書から外す
-                    if (SecondaryLockingTimerDict.ContainsKey(id))
-                    {
-                        StaTSoundController.Instance.StopLocking();
-
-                        SecondaryLockingTimerDict.Remove(id);
-                    }
-
-                    OnLockRemoved(id); // CurrentAimIdの再選択
-                }
+                StaTTargeting.RaiseLockStateChanged(entry.ID, StaTLockState.None);
             }
-        }
-
-
-
-        /// <summary>
-        /// ターゲット順のリスト。二次ロック済リストの後ろに一次ロック済リストを加えたもの。
-        /// </summary>
-        private List<int> CombinedOrder()
-        {
-            return SecondaryLockedList.Concat(PrimaryLockedList).ToList();
-        }
-
-        /// <summary>
-        /// 現在照準中の敵が何次ロックか
-        /// </summary>
-        private StaTLockState CurrentAimState()
-        {
-            //何もロックしてなければ0
-            if(!LockingSomething)
+            if (entry.IFF != null)
             {
-                return 0;
+                entry.IFF.currentAiming = false;
             }
-
-            //二次ロック済リストにあれば二次ロック、なければ一次ロック
-            return SecondaryLockedList.Contains(CurrentAimID) ? StaTLockState.Secondary : StaTLockState.Primary;
-        }
-
-        /// <summary>
-        /// ロック中の何かがロック可能領域外に出た時に呼ばれ、現在照準中の敵であれば照準対象を自動で切替えさせる関数
-        /// </summary>
-        public void OnLockRemoved(int id)
-        {
-            if (CurrentAimID == id) AutoReselect();
-        }
-
-        /// <summary>
-        /// 照準対象を自動で０番に切替える関数
-        /// </summary>
-        public void AutoReselect()
-        {
-            var order = CombinedOrder();
-
-            //変更不要ならここで抜ける（状態を一切いじらない）
-            if (order.Count > 0 && CurrentAimID == order[0])
+            if (wasAim)
             {
-                return;
-            }
-
-            //古い方のIFFがまだ存在するなら被照準状態を解除（死んでいて存在しない場合は何もしない）
-            IFFEntry oldIFFEntry;
-            if (IFFDict.TryGetValue(CurrentAimID, out oldIFFEntry))
-            {
-                oldIFFEntry.CurrentAiming = false;
-                oldIFFEntry.IFFBehaviour.CurrentAimingChanged(false);
-            }
-
-            if (order.Count > 0)
-            {
-                CurrentAimID = order[0];    //二次→一次
-                CurrentOrder = 0;
-                LockingSomething = true;
-
-                //新しい方のIFFを被照準状態に
-                IFFEntry newIFFEntry = IFFDict[CurrentAimID];
-                newIFFEntry.CurrentAiming = true;
-                newIFFEntry.IFFBehaviour.CurrentAimingChanged(true);
-            }
-            else
-            {
-                CurrentAimID = 10000;
+                CurrentAimID = StaTTargeting.NoID;   //消える対象を照準解除の対象にしない
                 LockingSomething = false;
-                CurrentOrder = 0;
+                AutoSelectFirst();
+                if (!LockingSomething)
+                {
+                    aimDirty = true;
+                    StaTTargeting.RaiseCurrentAimChanged(StaTTargeting.NoID);
+                }
             }
         }
-
-        /// <summary>
-        /// ターゲット切替えキーが押されたら切替えを行う関数
-        /// </summary>
-        public void OnTargetChangePressed()
-        {
-            var order = CombinedOrder();
-
-            if(order.Count == 0)
-            {
-                return; 
-            }
-            else if(order.Count == 1)
-            {
-                return;
-            }
-            else
-            {
-                //古い方のIFFの被照準状態を解除
-                IFFEntry oldIFFEntry = IFFDict[CurrentAimID];
-                oldIFFEntry.CurrentAiming = false;
-                oldIFFEntry.IFFBehaviour.CurrentAimingChanged(false);
-
-                //オーダーを1進めて、オーダー表内の個数で割った値を新たにオーダーとする。例：3個ロックオン中、オーダーが2（3番目）の場合 → オーダー = (2+1)%3 = 0
-                CurrentOrder = (CurrentOrder + 1) % order.Count;
-                CurrentAimID = order[CurrentOrder];
-
-                //新しい方のIFFを被照準状態に
-                IFFEntry newIFFEntry = IFFDict[CurrentAimID];
-                newIFFEntry.CurrentAiming = true;
-                newIFFEntry.IFFBehaviour.CurrentAimingChanged(true);
-            }
-            
-        }
-
-        /// <summary>
-        /// ロック済リストが変わっていたらホストに送信する関数
-        /// </summary>
-        public void SendLockListsIfChanged()
-        {
-            if (!PrimaryLockedList.SequenceEqual(LastSentPrimary))
-            {
-                ModNetworking.SendToHost(StaTMessageController.PrimaryChangeMessageType.CreateMessage(MyPlayerID, PrimaryLockedList.ToArray()));
-                LastSentPrimary = new List<int>(PrimaryLockedList);
-            }
-            if (!SecondaryLockedList.SequenceEqual(LastSentSecondary))
-            {
-                ModNetworking.SendToHost(StaTMessageController.SecondaryChangeMessageType.CreateMessage(MyPlayerID, SecondaryLockedList.ToArray()));
-                LastSentSecondary = new List<int>(SecondaryLockedList);
-            }
-        }
-    }
-
-    /// <summary>
-    /// 何次ロックか
-    /// </summary>
-    public enum StaTLockState
-    {
-        None = 0,
-        Primary = 1,
-        Secondary = 2
     }
 }

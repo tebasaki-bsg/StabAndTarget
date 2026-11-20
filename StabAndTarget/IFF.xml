@@ -74,6 +74,8 @@
 			<IsEnemyToggle key="is-enemy" />
 			<Icon name="IFFIcon" />
 			<LockIcon name="LockIcon" />
+			<!-- Icon・LockIcon・UseHealth は省略可。UseHealth を true にすると体力バーを表示（値は StaTTargeting.SetHealth で設定） -->
+			<UseHealth>false</UseHealth>
 		</StaTIFFBlockModule>
 	</Modules>
 	

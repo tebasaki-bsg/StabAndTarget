@@ -1,60 +1,67 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using UnityEngine;
+﻿using UnityEngine;
 using Modding;
 
 namespace StaTSpace
 {
-    public class StaTGameStateObserver : MonoBehaviour
+    /// <summary>
+    /// シミュの開始・停止を検知し、状態をまとめて初期化・リセットする。開始時の処理は実行順に依存しないように作る。
+    /// </summary>
+    internal sealed class StaTGameStateObserver : MonoBehaviour
     {
-        public static StaTGameStateObserver Instance { get; private set; }   //シングルトン
+        internal static StaTGameStateObserver Instance { get; private set; }
 
-        public static bool IsSimulating = false;
+        private bool wasSimulating;
 
-
-        //OnLoad()は、バレンやレベルエディタなど、ゲーム起動から最初にゲームモードが決まった瞬間に呼ばれるらしい
-        public void Awake()
+        private void Awake()
         {
             Instance = this;
 
-            //最初のコアブロックだけはOnBlockPlaced()が呼ばれないため、イベントで検知して貼り付ける
+            //最初のコアブロックは OnBlockInit が来ないため、カメラ初期化を検知して貼り付ける
             Events.OnSceneWithModsCameraInitialised += AddScriptToCore;
         }
 
-        public void FixedUpdate()
+        private void FixedUpdate()
         {
-            //各ブロックのSafeAwake()より速い
-            if(StatMaster.levelSimulating && !IsSimulating)
+            bool simulating = StaTSim.IsSimulating;
+
+            if (simulating && !wasSimulating)
             {
-                IsSimulating = true;
+                wasSimulating = true;
+                //IFF の登録は消さない（開始の検知が登録より後に来ても消えないように）
+                StaTTargetHost.Clear();
+                StaTTargetNet.Reset();
                 Mod.Log("Simulation started");
             }
-            else
-            if(!StatMaster.levelSimulating && IsSimulating)
+            else if (!simulating && wasSimulating)
             {
-                IsSimulating = false;
-                Mod.Log("Simulation stopped");
-
-                StatTIFFIDRegister.ClearDictionary();
-                StaTTargetController.init = false;
-
+                wasSimulating = false;
+                StaTIFFRegistry.Clear();
+                StaTTargetController.Reset();
+                StaTTargetHost.Clear();
+                StaTTargetNet.Reset();
+                StaTSoundController.StopAll();
+                StaTAlert.Reset();
                 StatTStabIDContoroller.ClearDictionary();
+                Mod.Log("Simulation stopped");
+            }
 
-                StaTSoundController.Instance.StopAllSound();
+            if (simulating)
+            {
+                //BlockBehaviour が破棄された IFF の登録を消す
+                StaTIFFRegistry.Sweep();
             }
         }
 
-        /// <summary>
-        /// 最初のコアブロックにスクリプトを貼り付ける関数
-        /// </summary>
-        public void AddScriptToCore()
+        /// <summary>最初のコアブロックにスクリプトを貼り付ける。</summary>
+        private void AddScriptToCore()
         {
-            GameObject core = GameObject.Find("Building Machine").transform.Find("StartingBlock").gameObject;
+            var machine = GameObject.Find("Building Machine");
+            if (machine == null) return;
+            var core = machine.transform.Find("StartingBlock");
+            if (core == null) return;
             if (core.GetComponent<StaTStartingBlockScript>() == null)
             {
-                core.AddComponent<StaTStartingBlockScript>();
+                core.gameObject.AddComponent<StaTStartingBlockScript>();
             }
         }
     }
