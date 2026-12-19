@@ -41,8 +41,12 @@ namespace StaTSpace
             internal Image LockImage;
             internal Text Name;
             internal GameObject HealthObject;
+            internal RectTransform HealthRect;
             internal Image HealthBack;
             internal Image HealthFill;
+            internal Text HealthText;
+            internal bool ShowHealthText;
+            internal int LastHealthText = int.MinValue;   //数字に今出している値（変わったときだけ文字列を作る）
 
             internal bool Visible;
             internal Vector2 LastPosition = new Vector2(float.MaxValue, float.MaxValue);
@@ -171,7 +175,8 @@ namespace StaTSpace
 
             view.HealthObject = new GameObject("HealthBar", typeof(RectTransform), typeof(Image));
             view.HealthObject.transform.SetParent(view.Rect, false);
-            SetCentered((RectTransform)view.HealthObject.transform, new Vector2(120f, 10f), new Vector2(0f, -72f));
+            view.HealthRect = (RectTransform)view.HealthObject.transform;
+            SetCentered(view.HealthRect, new Vector2(StaTUI.DefaultHealthBarWidth, StaTUI.DefaultHealthBarHeight), new Vector2(0f, StaTUI.DefaultHealthBarOffsetY));
             view.HealthBack = view.HealthObject.GetComponent<Image>();
             view.HealthBack.raycastTarget = false;
 
@@ -187,6 +192,24 @@ namespace StaTSpace
             view.HealthFill.fillMethod = Image.FillMethod.Horizontal;
             view.HealthFill.fillOrigin = (int)Image.OriginHorizontal.Left;
             view.HealthFill.raycastTarget = false;
+
+            //体力の数字（体力バーの子）。左端・縦中央をバーの中心からのずれの位置に置き、はみ出しても切らない
+            var textObject = new GameObject("HealthText", typeof(RectTransform), typeof(Text));
+            textObject.transform.SetParent(view.HealthObject.transform, false);
+            var textRect = (RectTransform)textObject.transform;
+            textRect.anchorMin = new Vector2(0.5f, 0.5f);
+            textRect.anchorMax = new Vector2(0.5f, 0.5f);
+            textRect.pivot = new Vector2(0f, 0.5f);
+            textRect.sizeDelta = new Vector2(100f, 30f);
+            textRect.localScale = Vector3.one;
+            view.HealthText = textObject.GetComponent<Text>();
+            view.HealthText.font = arial;
+            view.HealthText.fontSize = StaTUI.DefaultHealthTextFontSize;
+            view.HealthText.alignment = TextAnchor.MiddleLeft;
+            view.HealthText.horizontalOverflow = HorizontalWrapMode.Overflow;
+            view.HealthText.verticalOverflow = VerticalWrapMode.Overflow;
+            view.HealthText.raycastTarget = false;
+            textObject.SetActive(false);
 
             view.Root.SetActive(false);
             return view;
@@ -211,6 +234,27 @@ namespace StaTSpace
             view.HealthFill.sprite = StaTUI.ResolveHealthBar(block, StaTUIImage.HealthBarFill);
             view.HealthBack.color = StaTUI.GetColor(StaTUIColor.HealthBack);
             view.Name.color = StaTUI.TeamColor(iff.team);
+
+            //体力バーの大きさと位置
+            Vector2 barSize, barOffset;
+            StaTUI.ResolveHealthBarLayout(block, out barSize, out barOffset);
+            view.HealthRect.sizeDelta = barSize;
+            view.HealthRect.anchoredPosition = barOffset;
+
+            //体力の数字
+            view.ShowHealthText = iff.UseHealth && StaTUI.ResolveHealthTextVisible(block, iff.showHealthText);
+            view.HealthText.gameObject.SetActive(view.ShowHealthText);
+            if (view.ShowHealthText)
+            {
+                Vector2 textOffset;
+                int fontSize;
+                StaTUI.ResolveHealthTextLayout(block, barSize, out textOffset, out fontSize);
+                ((RectTransform)view.HealthText.transform).anchoredPosition = textOffset;
+                view.HealthText.fontSize = fontSize;
+                Font font = StaTUI.HealthFont;
+                view.HealthText.font = font != null ? font : arial;
+                view.LastHealthText = int.MinValue;   //次の UpdateHealth で書き直す
+            }
         }
 
         private static void UpdateHealth(IconView view)
@@ -218,8 +262,18 @@ namespace StaTSpace
             var iff = view.Entry.IFF;
             if (!iff.UseHealth) return;
             float ratio = iff.HealthRatio;
+            Color color = StaTUI.HealthColor(ratio);
             view.HealthFill.fillAmount = ratio;
-            view.HealthFill.color = StaTUI.HealthColor(ratio);
+            view.HealthFill.color = color;
+            if (view.ShowHealthText)
+            {
+                if (view.LastHealthText != iff.health)
+                {
+                    view.LastHealthText = iff.health;
+                    view.HealthText.text = iff.health.ToString();
+                }
+                view.HealthText.color = color;
+            }
         }
 
         private static void SetVisible(IconView view, bool visible)

@@ -86,6 +86,44 @@ namespace StaTSpace.Api
         private static readonly Dictionary<Texture2D, Sprite> sprites = new Dictionary<Texture2D, Sprite>();
         private static Texture2D whiteTexture;
 
+        //体力バーの位置・大きさと数字（種類ごとの指定は (modId, localId) で持ち、IFF の登録時に照合する）
+        internal const float DefaultHealthBarWidth = 120f;
+        internal const float DefaultHealthBarHeight = 10f;
+        internal const float DefaultHealthBarOffsetY = -72f;
+        internal const int DefaultHealthTextFontSize = 14;
+        internal const float HealthTextAutoGap = 4f;   //数字の位置を指定しないとき、バーの右端から空ける幅
+
+        private struct BlockTypeKey : IEquatable<BlockTypeKey>
+        {
+            internal Guid ModId;
+            internal int LocalId;
+
+            public bool Equals(BlockTypeKey other)
+            {
+                return ModId == other.ModId && LocalId == other.LocalId;
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is BlockTypeKey && Equals((BlockTypeKey)obj);
+            }
+
+            public override int GetHashCode()
+            {
+                return ModId.GetHashCode() ^ (LocalId * 397);
+            }
+        }
+
+        private struct BarLayout { internal Vector2 Size; internal Vector2 Offset; }
+        private struct TextLayout { internal bool AutoOffset; internal Vector2 Offset; internal int FontSize; }
+
+        private static BarLayout globalBarLayout = DefaultBarLayout();
+        private static TextLayout globalTextLayout = DefaultTextLayout();
+        private static readonly Dictionary<BlockTypeKey, BarLayout> typeBarLayouts = new Dictionary<BlockTypeKey, BarLayout>();
+        private static readonly Dictionary<BlockTypeKey, TextLayout> typeTextLayouts = new Dictionary<BlockTypeKey, TextLayout>();
+        private static readonly Dictionary<BlockTypeKey, bool> typeTextVisible = new Dictionary<BlockTypeKey, bool>();
+        private static Font healthFont;
+
         /// <summary>変更のたびに増える番号。UI 側はこれが変わったら作り直す。</summary>
         internal static int Version { get; private set; }
 
@@ -155,12 +193,97 @@ namespace StaTSpace.Api
             return colors.TryGetValue(kind, out color) ? color : Color.white;
         }
 
-        /// <summary>画像と色をすべて既定に戻す。</summary>
+        // ---- 体力バーの位置・大きさと数字 ----
+
+        /// <summary>
+        /// 体力バーの大きさと位置の既定（全体）を変える。size は幅と高さ、offset は IFF アイコンの中心からのずれ（どちらも 1920×1080 基準の px）。
+        /// 既定は size (120, 10)、offset (0, -72)。大きさが 0 以下なら false。
+        /// </summary>
+        public static bool SetHealthBarLayout(Vector2 size, Vector2 offset)
+        {
+            if (!CheckBarSize(size)) return false;
+            globalBarLayout = new BarLayout { Size = size, Offset = offset };
+            Version++;
+            return true;
+        }
+
+        /// <summary>IFF ブロックの種類ごとに、体力バーの大きさと位置を変える。全体の既定より優先する。大きさが 0 以下なら false。</summary>
+        public static bool SetHealthBarLayout(Guid modId, int localId, Vector2 size, Vector2 offset)
+        {
+            if (!CheckBarSize(size)) return false;
+            typeBarLayouts[new BlockTypeKey { ModId = modId, LocalId = localId }] = new BarLayout { Size = size, Offset = offset };
+            Version++;
+            return true;
+        }
+
+        /// <summary>種類ごとの体力バーの大きさと位置の指定を外す（全体の既定に戻る）。</summary>
+        public static void ClearHealthBarLayout(Guid modId, int localId)
+        {
+            if (typeBarLayouts.Remove(new BlockTypeKey { ModId = modId, LocalId = localId })) Version++;
+        }
+
+        /// <summary>
+        /// 体力の数字の位置と文字の大きさの既定（全体）を変える。offset は体力バーの中心からのずれで、数字の左端（縦は中央）を置く点。
+        /// 指定しないときの位置はバーの右隣（バーの右端から 4 px）、文字の大きさは 14。文字の大きさが 1 未満なら false。
+        /// </summary>
+        public static bool SetHealthTextLayout(Vector2 offset, int fontSize)
+        {
+            if (!CheckFontSize(fontSize)) return false;
+            globalTextLayout = new TextLayout { AutoOffset = false, Offset = offset, FontSize = fontSize };
+            Version++;
+            return true;
+        }
+
+        /// <summary>IFF ブロックの種類ごとに、体力の数字の位置と文字の大きさを変える。全体の既定より優先する。文字の大きさが 1 未満なら false。</summary>
+        public static bool SetHealthTextLayout(Guid modId, int localId, Vector2 offset, int fontSize)
+        {
+            if (!CheckFontSize(fontSize)) return false;
+            typeTextLayouts[new BlockTypeKey { ModId = modId, LocalId = localId }] = new TextLayout { AutoOffset = false, Offset = offset, FontSize = fontSize };
+            Version++;
+            return true;
+        }
+
+        /// <summary>種類ごとの体力の数字の位置と文字の大きさの指定を外す（全体の既定に戻る）。</summary>
+        public static void ClearHealthTextLayout(Guid modId, int localId)
+        {
+            if (typeTextLayouts.Remove(new BlockTypeKey { ModId = modId, LocalId = localId })) Version++;
+        }
+
+        /// <summary>
+        /// IFF ブロックの種類ごとに、体力の数字を出すかを決める。IFF の XML の ShowHealthText より優先する。
+        /// 数字は体力の値（SetHealth で渡した int）をそのまま出す。UseHealth が OFF の IFF には出さない。
+        /// </summary>
+        public static void SetHealthTextVisible(Guid modId, int localId, bool visible)
+        {
+            typeTextVisible[new BlockTypeKey { ModId = modId, LocalId = localId }] = visible;
+            Version++;
+        }
+
+        /// <summary>種類ごとの数字を出すかの指定を外す（XML の ShowHealthText、無ければ出さない、に戻る）。</summary>
+        public static void ClearHealthTextVisible(Guid modId, int localId)
+        {
+            if (typeTextVisible.Remove(new BlockTypeKey { ModId = modId, LocalId = localId })) Version++;
+        }
+
+        /// <summary>体力の数字のフォント（全体で1つ）。利用側 Mod が自分の AssetBundle から読んだ Font を渡す。null なら Arial に戻る。</summary>
+        public static void SetHealthFont(Font font)
+        {
+            healthFont = font;
+            Version++;
+        }
+
+        /// <summary>画像と色・体力バーの位置と大きさ・数字の設定・フォントをすべて既定に戻す。</summary>
         public static void ResetToDefault()
         {
             globalImages.Clear();
             typeImages.Clear();
             SetDefaultColors();
+            globalBarLayout = DefaultBarLayout();
+            globalTextLayout = DefaultTextLayout();
+            typeBarLayouts.Clear();
+            typeTextLayouts.Clear();
+            typeTextVisible.Clear();
+            healthFont = null;
             Version++;
         }
 
@@ -206,6 +329,37 @@ namespace StaTSpace.Api
                 default: return GetColor(StaTUIColor.LockNone);
             }
         }
+
+        /// <summary>体力バーの大きさと位置: 種類指定 → 全体の既定。</summary>
+        internal static void ResolveHealthBarLayout(BlockBehaviour block, out Vector2 size, out Vector2 offset)
+        {
+            BarLayout layout = globalBarLayout;
+            BarLayout typed;
+            if (TryFindType(typeBarLayouts, block, out typed)) layout = typed;
+            size = layout.Size;
+            offset = layout.Offset;
+        }
+
+        /// <summary>体力の数字を出すか: 種類指定 → XML の ShowHealthText → 出さない。</summary>
+        internal static bool ResolveHealthTextVisible(BlockBehaviour block, bool xmlShowHealthText)
+        {
+            bool visible;
+            if (TryFindType(typeTextVisible, block, out visible)) return visible;
+            return xmlShowHealthText;
+        }
+
+        /// <summary>体力の数字の位置と文字の大きさ: 種類指定 → 全体の既定。位置を指定していなければバーの右隣。</summary>
+        internal static void ResolveHealthTextLayout(BlockBehaviour block, Vector2 barSize, out Vector2 offset, out int fontSize)
+        {
+            TextLayout layout = globalTextLayout;
+            TextLayout typed;
+            if (TryFindType(typeTextLayouts, block, out typed)) layout = typed;
+            offset = layout.AutoOffset ? new Vector2(barSize.x * 0.5f + HealthTextAutoGap, 0f) : layout.Offset;
+            fontSize = layout.FontSize;
+        }
+
+        /// <summary>体力の数字のフォント（指定が無ければ null。UI 側が Arial を使う）。</summary>
+        internal static Font HealthFont { get { return healthFont; } }
 
         internal static Color HealthColor(float ratio)
         {
@@ -256,18 +410,65 @@ namespace StaTSpace.Api
             foreach (var pair in typeImages)
             {
                 if (pair.Key.Kind != kind) continue;
-                BlockPrefabInfo prefab = null;
-                try
-                {
-                    prefab = BlockPrefabInfo.FromIdModded(pair.Key.ModId, pair.Key.LocalId);
-                }
-                catch (Exception)
-                {
-                    //Mod が読み込まれていない・元データがまだ無い
-                }
-                if (prefab != null && prefab.Type == blockId) return pair.Value;
+                if (IsBlockType(pair.Key.ModId, pair.Key.LocalId, blockId)) return pair.Value;
             }
             return null;
+        }
+
+        /// <summary>種類ごとの指定（位置・大きさ・数字）からブロックに一致するものを探す。</summary>
+        private static bool TryFindType<T>(Dictionary<BlockTypeKey, T> table, BlockBehaviour block, out T value)
+        {
+            value = default(T);
+            if (block == null || table.Count == 0) return false;
+            int blockId = block.BlockID;
+            foreach (var pair in table)
+            {
+                if (IsBlockType(pair.Key.ModId, pair.Key.LocalId, blockId))
+                {
+                    value = pair.Value;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>(modId, localId) の種類がこのブロック ID か。Mod が読み込まれていない・元データがまだ無いときは false。</summary>
+        private static bool IsBlockType(Guid modId, int localId, int blockId)
+        {
+            BlockPrefabInfo prefab = null;
+            try
+            {
+                prefab = BlockPrefabInfo.FromIdModded(modId, localId);
+            }
+            catch (Exception)
+            {
+                //Mod が読み込まれていない・元データがまだ無い
+            }
+            return prefab != null && prefab.Type == blockId;
+        }
+
+        private static BarLayout DefaultBarLayout()
+        {
+            return new BarLayout { Size = new Vector2(DefaultHealthBarWidth, DefaultHealthBarHeight), Offset = new Vector2(0f, DefaultHealthBarOffsetY) };
+        }
+
+        private static TextLayout DefaultTextLayout()
+        {
+            return new TextLayout { AutoOffset = true, Offset = Vector2.zero, FontSize = DefaultHealthTextFontSize };
+        }
+
+        private static bool CheckBarSize(Vector2 size)
+        {
+            if (size.x > 0f && size.y > 0f) return true;
+            Mod.Error("StaTUI.SetHealthBarLayout: size must be greater than 0.");
+            return false;
+        }
+
+        private static bool CheckFontSize(int fontSize)
+        {
+            if (fontSize >= 1) return true;
+            Mod.Error("StaTUI.SetHealthTextLayout: fontSize must be 1 or more.");
+            return false;
         }
 
         private static Texture2D DefaultTexture(string resourceName)

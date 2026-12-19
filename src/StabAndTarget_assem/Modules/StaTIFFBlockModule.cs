@@ -1,4 +1,5 @@
-﻿using System.Xml.Serialization;
+﻿using System.ComponentModel;
+using System.Xml.Serialization;
 using Modding;
 using Modding.Modules;
 using Modding.Serialization;
@@ -10,7 +11,8 @@ namespace StaTSpace.Modules
 {
     /// <summary>
     /// IFF（敵味方識別）モジュール。ロックオンの対象になるブロックに付ける。
-    /// Icon・LockIcon・UseHealth は省略できる（省略時は既定の画像、体力バー無し）。
+    /// Icon・LockIcon・UseHealth・ShowHealthText は省略できる（省略時は既定の画像、体力バー無し、数字無し）。
+    /// 省略できる要素には [DefaultValue] を付ける（付けないと、省略した XML でモジュールが働かなかった）。
     /// </summary>
     [XmlRoot("StaTIFFBlockModule")]
     [Reloadable]
@@ -21,13 +23,20 @@ namespace StaTSpace.Modules
         public MToggleReference IsEnemyToggle;
 
         [XmlElement("Icon")]
+        [DefaultValue(null)]
         public ResourceReference Icon;
 
         [XmlElement("LockIcon")]
+        [DefaultValue(null)]
         public ResourceReference LockIcon;
 
         [XmlElement("UseHealth")]
+        [DefaultValue(false)]
         public bool UseHealth;
+
+        [XmlElement("ShowHealthText")]
+        [DefaultValue(false)]
+        public bool ShowHealthText;
     }
 
     /// <summary>
@@ -45,6 +54,7 @@ namespace StaTSpace.Modules
         internal MPTeam team = MPTeam.None;
         internal bool alive = true;
         internal bool useHealth;
+        internal bool showHealthText;
         internal int health = 1;
         internal int maxHealth = 1;
         internal StaTLockState lockState = StaTLockState.None;
@@ -71,6 +81,9 @@ namespace StaTSpace.Modules
 
         /// <summary>体力バーを表示するか（XML の UseHealth）。</summary>
         public bool UseHealth { get { return useHealth; } }
+
+        /// <summary>体力の数字を出すか（XML の ShowHealthText）。StaTUI.SetHealthTextVisible の種類ごとの指定があればそちらが優先される。</summary>
+        public bool ShowHealthText { get { return showHealthText; } }
 
         /// <summary>現在の体力（この端末に設定された値）。</summary>
         public int Health { get { return health; } }
@@ -128,6 +141,7 @@ namespace StaTSpace.Modules
             myName = myNameText != null ? myNameText.Value : "";
             team = StaTSim.TeamOf(StaTSim.PlayerIdOf(BlockBehaviour));
             useHealth = Module.UseHealth;
+            showHealthText = Module.ShowHealthText;
             xmlIcon = LoadTexture(Module.Icon);
             xmlLockIcon = LoadTexture(Module.LockIcon);
         }
