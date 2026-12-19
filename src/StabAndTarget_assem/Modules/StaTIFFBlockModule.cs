@@ -145,6 +145,7 @@ namespace StaTSpace.Modules
         internal void Dead()
         {
             if (!alive) return;
+            Mod.Log("IFF dead " + StaTIFFRegistry.Describe(this));   //確認用（公開前に削除）
             alive = false;
             int id = iffID;
             StaTIFFRegistry.Unregister(this);

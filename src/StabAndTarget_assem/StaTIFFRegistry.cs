@@ -59,7 +59,8 @@ namespace StaTSpace
             int id = ComputeID(block);
             iff.iffID = id;
 
-            if (entries.ContainsKey(id))
+            bool replaced = entries.ContainsKey(id);
+            if (replaced)
             {
                 Remove(id);
             }
@@ -74,6 +75,7 @@ namespace StaTSpace
             };
             entries[id] = entry;
             list.Add(entry);
+            Mod.Log("IFF registered " + Describe(iff) + " replaced=" + (replaced ? "true" : "false"));   //確認用（公開前に削除）
 
             //登録より先に来た体力の設定を適用
             KeyValuePair<int, int> health;
@@ -98,6 +100,7 @@ namespace StaTSpace
             IFFEntry entry;
             if (entries.TryGetValue(iff.iffID, out entry) && entry.IFF == iff)
             {
+                Mod.Log("IFF unregistered " + Describe(iff));   //確認用（公開前に削除）
                 Remove(iff.iffID);
             }
         }
@@ -125,9 +128,25 @@ namespace StaTSpace
             {
                 if (i < list.Count && list[i].Block == null)
                 {
+                    Mod.Log("IFF removed (block destroyed) id=" + FormatID(list[i].ID) + " player=" + (list[i].ID >> 16) + " buildIndex=" + (list[i].ID & 0xFFFF));   //確認用（公開前に削除）
                     Remove(list[i].ID);
                 }
             }
+        }
+
+        /// <summary>ログ用の説明（確認用、公開前に削除）。</summary>
+        internal static string Describe(StaTIFFBlockModuleBehaviour iff)
+        {
+            var block = iff.BlockBehaviour;
+            return "id=" + FormatID(iff.iffID)
+                + " player=" + StaTSim.PlayerIdOf(block)
+                + " buildIndex=" + (block != null ? block.BuildIndex.ToString() : "?")
+                + " name=" + iff.myName;
+        }
+
+        internal static string FormatID(int id)
+        {
+            return "0x" + id.ToString("X8");
         }
 
         /// <summary>シミュ停止時にだけ呼ぶ（開始時には消さない。開始の検知が登録より後に来ても消えないように）。</summary>
@@ -150,6 +169,7 @@ namespace StaTSpace
             }
             else
             {
+                Mod.Log("IFF dead (pending, not registered) id=" + FormatID(id) + " player=" + (id >> 16) + " buildIndex=" + (id & 0xFFFF));   //確認用（公開前に削除）
                 pendingDead.Add(id);
             }
         }

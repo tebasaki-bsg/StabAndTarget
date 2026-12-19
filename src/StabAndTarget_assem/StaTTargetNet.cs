@@ -19,6 +19,11 @@ namespace StaTSpace
         private const float ListsResendInterval = 1f;   //LockLists は変化が無くても1秒ごとに送り直す
         private const int SeqRestartGap = 1000;         //順番がこれ以上戻ったら送り主の再開とみなす
 
+        //IFF の ID は通信では PlayerID 1バイト + BuildIndex 2バイトの3バイトで送る（API 上は int のまま）
+        private const byte NoIdPlayer = 0xFF;            //NoID を表す組（PlayerID 255・BuildIndex 65535）
+        private const ushort NoIdIndex = 0xFFFF;
+        private static bool warnedPlayerId;
+
         private static MessageType stateType, listsType, deadType;
 
         private static readonly MemoryStream writeBuffer = new MemoryStream();
@@ -91,7 +96,7 @@ namespace StaTSpace
             BeginWrite();
             writer.Write(++stateSeq);
             writer.Write((byte)(locking ? 1 : 0));
-            writer.Write(aimId);
+            WriteId(aimId);
             writer.Write((byte)lockState);
             WriteVector(camPosition);
             WriteDirection(camForward);
@@ -111,8 +116,13 @@ namespace StaTSpace
         internal static void SendDead(int id)
         {
             if (!StaTSim.PublishesToClients) return;
+            if (!Encodable(id))
+            {
+                WarnPlayerId(id);
+                return;
+            }
             BeginWrite();
-            writer.Write(id);
+            WriteId(id);
             try { ModNetworking.SendToAll(deadType.CreateMessage(EndWrite())); }
             catch (Exception ex) { Mod.Error("IFFDead send failed: " + ex); }
         }
@@ -125,7 +135,7 @@ namespace StaTSpace
             int playerId = message.Sender.NetworkId;
             int seq = reader.ReadInt32();
             bool locking = reader.ReadByte() != 0;
-            int aimId = reader.ReadInt32();
+            int aimId = ReadId(reader);
             var lockState = (StaTLockState)reader.ReadByte();
             Vector3 camPosition = ReadVector(reader);
             Vector3 camForward = ReadDirection(reader);
@@ -177,7 +187,11 @@ namespace StaTSpace
         private static void OnDead(Message message, BinaryReader reader)
         {
             if (!message.Sender.IsHost) return;
-            StaTIFFRegistry.ApplyDead(reader.ReadInt32());
+            int id = ReadId(reader);
+            if (id != StaTTargeting.NoID)
+            {
+                StaTIFFRegistry.ApplyDead(id);
+            }
         }
 
         // ---- 共通 ----
@@ -266,13 +280,22 @@ namespace StaTSpace
             return value.sqrMagnitude > 1e-6f ? value.normalized : Vector3.forward;
         }
 
+        /// <summary>送れる ID の数を先に数えてから書く（PlayerID が 255 を超える ID は送れないので飛ばす）。</summary>
         private static void WriteIds(List<int> ids)
         {
-            int count = Mathf.Min(ids.Count, ushort.MaxValue);
-            writer.Write((ushort)count);
-            for (int i = 0; i < count; i++)
+            int count = 0;
+            for (int i = 0; i < ids.Count; i++)
             {
-                writer.Write(ids[i]);
+                if (Encodable(ids[i])) count++;
+                else WarnPlayerId(ids[i]);
+            }
+            count = Mathf.Min(count, ushort.MaxValue);
+            writer.Write((ushort)count);
+            for (int i = 0, written = 0; i < ids.Count && written < count; i++)
+            {
+                if (!Encodable(ids[i])) continue;
+                WriteId(ids[i]);
+                written++;
             }
         }
 
@@ -282,10 +305,45 @@ namespace StaTSpace
             var ids = new List<int>(count);
             for (int i = 0; i < count; i++)
             {
-                int id = reader.ReadInt32();
+                int id = ReadId(reader);
                 if (IsValidTarget(id, team)) ids.Add(id);
             }
             return ids;
+        }
+
+        /// <summary>PlayerID が 1バイトに収まるか（0～254。255 は NoID の組に使う）。</summary>
+        private static bool Encodable(int id)
+        {
+            return id >= 0 && (id >> 16) < NoIdPlayer;
+        }
+
+        /// <summary>ID を PlayerID 1バイト + BuildIndex 2バイトで書く。NoID と送れない ID は NoID の組。</summary>
+        private static void WriteId(int id)
+        {
+            if (!Encodable(id))
+            {
+                if (id != StaTTargeting.NoID) WarnPlayerId(id);
+                writer.Write(NoIdPlayer);
+                writer.Write(NoIdIndex);
+                return;
+            }
+            writer.Write((byte)(id >> 16));
+            writer.Write((ushort)(id & 0xFFFF));
+        }
+
+        private static int ReadId(BinaryReader reader)
+        {
+            byte player = reader.ReadByte();
+            ushort index = reader.ReadUInt16();
+            if (player == NoIdPlayer && index == NoIdIndex) return StaTTargeting.NoID;
+            return (player << 16) | index;
+        }
+
+        private static void WarnPlayerId(int id)
+        {
+            if (warnedPlayerId) return;
+            warnedPlayerId = true;
+            Mod.Warning("PlayerID over 254 cannot be sent (id=0x" + id.ToString("X8") + ")");
         }
     }
 }

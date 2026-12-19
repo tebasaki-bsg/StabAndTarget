@@ -48,7 +48,11 @@ namespace StaTSpace
             {
                 localIsOwner = true;
                 StaTTargetController.MyTeam = StaTSim.TeamOf(StaTSim.PlayerIdOf(blockBehaviour));
-                StaTTargetController.SimulationStartInit();
+                //リスポーン時は初期化しない（ロック一覧と各 IFF のロック状態がずれないように）
+                if (!StaTTargetController.init)
+                {
+                    StaTTargetController.SimulationStartInit();
+                }
                 Instance = this;
             }
         }
